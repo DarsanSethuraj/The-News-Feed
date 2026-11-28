@@ -289,7 +289,8 @@ def execute_audit_and_correction_pipeline(client, source_title: str, source_text
             "2. SURGICAL REPAIR ONLY: Fix only the exact faults listed in 'Auditor Flags' (e.g. restore an omitted quantitative value in Arabic digits, replace Latin-script English text with authentic Malayalam vocabulary, restore an omitted entity name/title, correct corrupted character combinations/typos, or excise an ungrounded detail).\n"
             "3. NO LOSS OF REWRITTEN QUALITY: Keep the fresh, active journalistic Malayalam prose intact while making the text 100% factually compliant.\n"
             "4. HEADLINES: Ensure all 4 titles use grammatically INCOMPLETE Malayalam newsdesk syntax (clipped elliptical segments joined by ':', ';', or ',' without closing finite/copula verbs), remain structurally distinct, preserve key specific terms/quotes, stay anchored to the 'Original Source Title', and draw facts strictly from ONLY the opening first paragraph."
-            
+        )
+        
         user_input_patch = (
             f"Auditor Flags to Fix:\n"
             f"{chr(10).join('- ' + f for f in audit.specific_faults)}\n\n"
