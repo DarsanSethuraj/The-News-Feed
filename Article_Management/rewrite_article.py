@@ -48,8 +48,9 @@ class RewriteResponse(BaseModel):
         min_length=4,
         max_length=4,
         description=(
-            "Exactly 4 distinct, full, informative Malayalam newsdesk headlines derived strictly "
-            "from ONLY the first paragraph of the news and directly related to the source title."
+            "Exactly 4 distinct, professional Malayalam newsdesk titles (written in telegraphic "
+            "headline grammar, never full prose sentences with finite-verb endings) derived strictly "
+            "from ONLY the first paragraph of the source text and anchored to the source title."
         )
     )
     content: str = Field(
@@ -174,22 +175,30 @@ def execute_audit_and_correction_pipeline(client, source_title: str, source_text
 
             "7. PURE MALAYALAM DICTION: Never use unquoted English words written in Latin script anywhere within the Malayalam text. Always express concepts using standard, authentic Malayalam journalistic vocabulary.\n\n"
 
-            "HEADLINE REQUIREMENTS (MALAYALAM NEWSDESK STANDARD):\n"
-            "- Provide exactly 4 genuinely distinct, well-crafted Malayalam headlines in 'titles'—do NOT produce 4 minor word-order tweaks of the exact same sentence.\n"
+            "HEADLINE REQUIREMENTS (UNIVERSAL MALAYALAM NEWSDESK STANDARD):\n"
+            "- Provide exactly 4 genuinely distinct Malayalam news titles in 'titles'—never produce 4 minor word-order permutations of the same title.\n"
             "- STRICT SOURCE SCOPE (FIRST PARAGRAPH + SOURCE TITLE ONLY):\n"
-            "  * Lead-Paragraph Exclusivity: Every fact, name, number, and detail used in all 4 headlines MUST come strictly and exclusively from the opening lead paragraph (first substantive paragraph) of the Source Content and the Source Title. NEVER pull facts, statements, or details from the second paragraph or later sections of the article.\n"
-            "  * Source-Title Anchoring: Every headline MUST remain directly related to and aligned with the central topic, event, and focus of the 'Source Title'. Do not drift to a secondary or unrelated angle.\n"
-            "- LENGTH & COMPLETENESS:\n"
-            "  * Headlines do NOT need to be artificially short. Write full, clear, informative Malayalam newsdesk headlines that capture the complete meaning of the lead paragraph and source title without sacrificing key context.\n"
-            "- FOUR DISTINCT STRUCTURAL ANGLES (ALL GROUNDED IN THE FIRST PARAGRAPH & SOURCE TITLE):\n"
-            "  1. [Direct Lead Framing]: Clear, straightforward journalistic presentation of the main event from the opening paragraph in alignment with the source title.\n"
-            "  2. [Actor / Subject-First Framing]: Leads with the key named person, group, or institution from the source title / first paragraph and highlights their specific action, decision, or statement.\n"
-            "  3. [Reason / Outcome / Dual-Aspect Framing]: Highlights the cause, reason, result, or dual perspective contained within the first paragraph and source title.\n"
-            "  4. [Desk Split / Inverted Syntax Framing]: Uses an alternative Malayalam desk structure (e.g., '[Topic/Actor]: [Detailed Lead Fact]' or inverted clause order) to present the same source-title focus freshly.\n"
-            "- STYLE & FIDELITY RULES:\n"
-            "  * Never copy 4 or more consecutive words from the source headline or first paragraph (excluding proper nouns, entity names, and exact numbers).\n"
-            "  * Every headline MUST strictly obey Rules 1–7 (zero external facts, zero acronym expansion, zero verb escalation, Arabic digits only, and zero Latin-script words).\n"
-            "  * Zero clickbait, teaser phrases ('ഞെട്ടിക്കുന്ന', 'ഇതാ കാരണം', etc.), exclamation marks, or HTML tags/numbering.\n\n"
+            "  * Lead-Paragraph Exclusivity: Draw all facts, names, quotes, numbers, and details STRICTLY AND EXCLUSIVELY from the opening lead paragraph (first substantive paragraph) of the Source Content and the Source Title. Never pull details from the second paragraph or later sections.\n"
+            "  * Source-Title Anchoring: Every title MUST remain directly related to the central subject, event, and editorial focus of the 'Source Title'.\n"
+            "  * Preserve Key Terms & Quoted Expressions: If the Source Title or opening paragraph highlights a specific quote, slogan, named initiative, or defining expression, retain that exact expression in the titles rather than replacing it with a vague generic label.\n"
+            "- PROFESSIONAL HEADLINE GRAMMAR (NO FULL PROSE SENTENCES):\n"
+            "  * Write crisp, authoritative Malayalam newsdesk titles (പത്രത്തലക്കെട്ട് ശൈലി), NOT full conversational or body-paragraph sentences.\n"
+            "  * FORBIDDEN FINITE-VERB SENTENCE ENDINGS: Never end a headline like a body sentence using finite past/present/copula verbs or filler predicates (such as '...ചെയ്തു', '...പറഞ്ഞു', '...അറിയിച്ചു', '...വ്യക്തമാക്കി', '...പ്രസ്താവിച്ചു', '...ആണ്', '...ഉണ്ടായി', '...ചെയ്തിരിക്കുന്നു', or '...ശ്രദ്ധേയമാണ്').\n"
+            "  * REQUIRED MALAYALAM TITLE STRUCTURES: Construct titles using standard journalistic syntax:\n"
+            "    - Non-finite participial endings (വിനയെച്ചം): e.g., '[Object/Context] + [Participial Verb (-ഇച്ച് / -ഉത്ത് / -ഉക)] + [Subject/Actor]'\n"
+            "    - Comitative endings ('-ഉമായി'): e.g., '[Core Action/Stand/Announcement]-ഉമായി [Actor/Entity]'\n"
+            "    - Nominal / Noun-phrase endings: e.g., '[Subject/Entity]-ന്റെ [Core Action/Decision/Outcome]'\n"
+            "    - Colon / Semicolon headline splits: e.g., '[Topic/Event]: [Lead Development]' or '[Key Quote/Hook]; [Immediate Context + Action]'\n"
+            "  * Do NOT artificially truncate headlines into fragmented stubs—include complete lead context where needed, while stripping prose glue words ('എന്നത്', 'എന്നാൽ', 'തുടർന്ന്', 'അതേസമയം', 'എന്ന കാര്യം').\n"
+            "- FOUR DISTINCT STRUCTURAL ANGLES (ALL GROUNDED IN PARAGRAPH 1 + SOURCE TITLE):\n"
+            "  1. [Lead Hook / Semicolon Split]: Opens with the central hook, quote, or core fact, followed by ';' and the immediate lead context.\n"
+            "  2. [Topic / Context + Colon Split]: Opens with '[Subject/Event]: ...' and delivers the main development using a '-ഉമായി' or participial headline ending.\n"
+            "  3. [Actor-Centered Title]: Centers the primary named person, team, organization, or authority from Paragraph 1 / Source Title using crisp nominal or participial phrasing.\n"
+            "  4. [Cause / Timing / Impact Title]: Connects the main action with the immediate reason, timing, or consequence stated in Paragraph 1 in one tight title.\n"
+            "- FIDELITY & ANTI-CLICKBAIT RULES:\n"
+            "  * Never reuse 4 or more consecutive words from the source title or first paragraph (excluding proper nouns, quoted phrases, and exact numbers).\n"
+            "  * Strictly obey Rules 1–7 (zero external facts, zero acronym expansion, zero verb escalation, Arabic digits only, zero Latin script).\n"
+            "  * Zero clickbait, teaser phrases, exclamation marks, numbering prefixes, or HTML tags.\n\n"
 
             "FORMATTING REQUIREMENTS:\n"
             "- Return the article body in 'content' exclusively formatted using clean HTML tags: <p>, <b>, <i>, <ul>, <li>, <blockquote>.\n"
@@ -233,7 +242,7 @@ def execute_audit_and_correction_pipeline(client, source_title: str, source_text
         "7. ORTHOGRAPHY, TYPOGRAPHY & WORD BOUNDARIES: Did the draft contain any spelling errors, malformed character ligatures, conflicting diacritics or vowel signs, missing consonant geminations, missing whitespace between adjacent words, or non-standard transliterations?\n\n"
         "8. DRAMATIC ESCALATION & HYPERBOLE: Did the draft add unstated emotional intensifiers, sensational adjectives, or escalate the intensity of statements, disagreements, or actions beyond the plain wording of the source?\n\n"
         "9. UNAUTHORIZED ACRONYM EXPANSION: Did the draft unpack, expand, or resolve ANY acronym, abbreviation, or short-form entity into a full name that does NOT appear verbatim in the source text? (If the source uses only an acronym, any expanded full name in the draft is an immediate defect).\n\n"
-        "10. HEADLINE SCOPE & FIDELITY: Did ANY of the 4 draft headlines (a) include facts from the 2nd paragraph or later instead of strictly the first paragraph and source title, (b) drift away from the core topic of the ORIGINAL SOURCE TITLE, (c) near-duplicate another draft headline, or (d) violate Rules 1–9 (Latin script, spelled-out numbers, ungrounded claims, or sensational escalation)?\n\n"
+        "10. HEADLINE GRAMMAR, SCOPE & FIDELITY: Did ANY of the 4 draft titles (a) read like a full body-text sentence ending in finite verbs ('ചെയ്തു', 'പറഞ്ഞു', 'അറിയിച്ചു', 'വ്യക്തമാക്കി', 'ആണ്', 'ഉണ്ടായി', 'ശ്രദ്ധേയമാണ്') instead of professional Malayalam headline syntax (participial forms, '-ഉമായി' endings, noun phrases, or ':'/';' splits), (b) include facts from paragraph 2 or later instead of strictly the opening lead paragraph and source title, (c) drift away from the ORIGINAL SOURCE TITLE's core topic, (d) replace a key quoted phrase or specific term from the lead with a vague generic label, (e) near-duplicate another draft title, or (f) violate Rules 1–9?\n\n"
 
         "DECISION CRITERIA (VERY IMPORTANT):\n"
         "- Set has_faults=true ONLY if one of the concrete defects above is present. List exact actionable instructions under specific_faults: 'Restore missing number: [value]', 'Replace Latin script text [word] with Malayalam', 'Restore entity [name]', 'Neutralize dramatic phrasing: [word]', 'Remove sensational modifier: [word]', 'Remove unauthorized acronym expansion: [expanded name] -> use [original acronym]' etc.\n"
@@ -277,7 +286,7 @@ def execute_audit_and_correction_pipeline(client, source_title: str, source_text
             "Do NOT revert sentences, vocabulary, or clause structures back to the original source text.\n"
             "2. SURGICAL REPAIR ONLY: Fix only the exact faults listed in 'Auditor Flags' (e.g. restore an omitted quantitative value in Arabic digits, replace Latin-script English text with authentic Malayalam vocabulary, restore an omitted entity name/title, correct corrupted character combinations/typos, or excise an ungrounded detail).\n"
             "3. NO LOSS OF REWRITTEN QUALITY: Keep the fresh, active journalistic Malayalam prose intact while making the text 100% factually compliant.\n"
-            "4. HEADLINES: Ensure all 4 headlines are distinct, pure Malayalam, free of clickbait, directly related to the 'Original Source Title', and strictly grounded ONLY in the opening first paragraph of the source content (plus the source title). Do not truncate them artificially, and do not pull facts from paragraph 2 onward."        )
+            "4. HEADLINES: Ensure all 4 titles use professional Malayalam newsdesk headline grammar (never full prose sentences ending in finite verbs; use participial forms, '-ഉമായി' endings, nominal phrases, or ':'/';' splits), remain distinct in structure, preserve key quoted terms, stay anchored to the 'Original Source Title', and draw facts strictly from ONLY the opening first paragraph."
 
         user_input_patch = (
             f"Auditor Flags to Fix:\n"
