@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 # Model configuration
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
 # Configure available API keys
 GEMINI_KEYS = [
@@ -159,7 +159,7 @@ def execute_audit_and_correction_pipeline(client, source_title: str, source_text
             "3. DEEP RESTRUCTURING & PROPORTIONAL COMPLETENESS:\n"
             "   - Apply deep restructuring uniformly across EVERY paragraph from start to finish. Never rewrite only the opening paragraph and copy subsequent paragraphs verbatim or near-verbatim.\n"
             "   - Break 1-to-1 sentence and paragraph alignment: Do NOT walk through the source text sentence-by-sentence in the same left-to-right progression, and do NOT map source '<p>' blocks 1-to-1. Within every multi-sentence paragraph, reorder the sequence of sentences/facts (starting paragraphs from a different substantive point than the source opening while preserving the dateline in Paragraph 1 and causal/chronological clarity), and redistribute or merge related points across paragraphs where natural.\n"
-            "   - Never copy clauses verbatim or reuse 4 or more consecutive words from any source sentence (excluding proper nouns, entity names, and exact numbers).\n"
+            "   - Never copy clauses verbatim or reuse 4 or more consecutive words from any source sentence (excluding proper nouns, entity names, direct quotes, and exact numbers).\n"
             "   - Restructure syntax, invert clause orders, vary sentence openings (alternating naturally between actor-led, context-led, and outcome-led constructions), split or consolidate sentences, and use equivalent-intensity journalistic phrasing in active, flowing Malayalam. Never fake originality by keeping the source's sentence sequence while merely swapping synonyms, inventing awkward coinages, or padding repetitive auxiliary verb endings.\n"
             "   - Format the body into clean HTML paragraphs (<p>) proportional to the length and depth of the source material. Never omit substantive points, temporal markers, specific classifications or scope qualifiers, secondary context, qualifying conditions, or distinct statements merely to shorten the text. When the source contains an itemized list or enumeration of proper nouns and attributes, preserve every listed item accurately while freshly rephrasing the introductory framing or HTML list structure.\n"
             "   - Never drop or generalize specific background anecdotes, defining historical milestones, or illustrative traits into vague generic descriptions; retain concrete details while freshly rephrasing their syntax.\n\n"
@@ -221,8 +221,8 @@ def execute_audit_and_correction_pipeline(client, source_title: str, source_text
         contents=user_input_draft,
         config=types.GenerateContentConfig(
             system_instruction=writer_prompt,
-            temperature=0.4,
-            max_output_tokens=6000,
+            max_output_tokens=12000,
+            thinking_config=types.ThinkingConfig(thinking_level="medium"),
             response_mime_type="application/json",
             response_schema=RewriteResponse,
         ),
@@ -247,8 +247,8 @@ def execute_audit_and_correction_pipeline(client, source_title: str, source_text
         "7. ORTHOGRAPHY, TYPOGRAPHY & WORD BOUNDARIES: Did the draft contain any spelling errors, malformed character ligatures, conflicting diacritics or vowel signs, missing consonant geminations, missing whitespace between adjacent words, or non-standard transliterations?\n\n"
         "8. DRAMATIC ESCALATION & HYPERBOLE: Did the draft add unstated emotional intensifiers, sensational adjectives, or escalate the intensity of statements, disagreements, or actions beyond the plain wording of the source?\n\n"
         "9. UNAUTHORIZED ACRONYM EXPANSION: Did the draft unpack, expand, or resolve ANY acronym, abbreviation, or short-form entity into a full name that does NOT appear verbatim in the source text? Verify that every short-form acronym or abbreviation from the source still appears in its short form (or direct Malayalam phonetic transliteration) rather than being replaced by a spelled-out full name.\n\n"
-        "10. HEADLINE ELLIPSIS, SCOPE & FIDELITY: Did ANY of the 4 draft titles (a) read as a grammatically complete sentence or close with a finite/copula verb instead of incomplete elliptical Malayalam headline syntax (nominal, '-ഇൽ' state, '-ഉമായി', non-finite participial, or verbless attribution), (b) include facts from paragraph 2 or later instead of strictly the opening paragraph and source title, (c) drift away from the ORIGINAL SOURCE TITLE's core focus or conflate separate claims into a distorted statement, (d) replace a key quote or specific term with a vague generic label, (e) near-duplicate another draft title, or (f) violate Rules 1–9?\n\n"
-        "11. VERBATIM COPYING & 1-TO-1 SENTENCE MIRRORING: Compare sentence progression paragraph-by-paragraph against the source. Did the draft follow the exact same sentence-by-sentence sequence as the source using only synonym swaps or verb-ending padding, mirror source '<p>' blocks 1-to-1, copy any paragraph (especially Paragraph 2 onward or subheadings) nearly verbatim (excluding pure enumerations of proper nouns), or reuse 4 or more consecutive non-proper-noun words from the source text?\n\n"
+        "10. HEADLINE ELLIPSIS, SCOPE & FIDELITY: Did ANY of the 4 draft titles (a) read as a grammatically complete sentence or close with a finite/copula verb instead of incomplete elliptical Malayalam headline syntax (nominal, '-ഇൽ' state, '-ഉമായി', non-finite participial, or verbless attribution), (b) include facts from paragraph 2 or later instead of strictly the opening paragraph and source title, (c) drift away from the ORIGINAL SOURCE TITLE's core focus or conflate separate claims into a distorted statement, (d) replace a key quote or specific term with a vague generic label, (e) near-duplicate another draft title, (f) violate Rules 1–9, or (g) copy 4 or more consecutive non-proper-noun words from the source title or first paragraph?\n\n"
+        "11. VERBATIM COPYING & 1-TO-1 SENTENCE MIRRORING: Compare sentence progression paragraph-by-paragraph against the source. Did the draft follow the exact same sentence-by-sentence sequence as the source using only synonym swaps or verb-ending padding, mirror source '<p>' blocks 1-to-1, copy any paragraph (especially Paragraph 2 onward or subheadings) nearly verbatim (excluding direct quotes and pure enumerations of proper nouns), or reuse 4 or more consecutive non-proper-noun words from the source text?\n\n"
 
         "DECISION CRITERIA (VERY IMPORTANT):\n"
         "- Set has_faults=true ONLY if one of the concrete defects above is present. List exact actionable instructions under specific_faults: 'Reorder and restructure 1-to-1 mirrored paragraph: [opening words]', 'Rewrite verbatim passage: [opening words]', 'Restore missing number: [value]', 'Replace Latin script text [word] with Malayalam', 'Restore entity [name]', 'Neutralize dramatic phrasing: [word]', 'Remove sensational modifier: [word]', 'Remove unauthorized acronym expansion: [expanded name] -> use [original acronym]' etc.\n"
@@ -269,8 +269,8 @@ def execute_audit_and_correction_pipeline(client, source_title: str, source_text
         contents=user_input_audit,
         config=types.GenerateContentConfig(
             system_instruction=audit_prompt,
-            temperature=0.0,
-            max_output_tokens=2000,
+            max_output_tokens=8000,
+            thinking_config=types.ThinkingConfig(thinking_level="high"),
             response_mime_type="application/json",
             response_schema=AuditReport,
         ),
@@ -309,8 +309,8 @@ def execute_audit_and_correction_pipeline(client, source_title: str, source_text
             contents=user_input_patch,
             config=types.GenerateContentConfig(
                 system_instruction=patch_prompt,
-                temperature=0.25,
-                max_output_tokens=6000,
+                max_output_tokens=12000,
+                thinking_config=types.ThinkingConfig(thinking_level="medium"),
                 response_mime_type="application/json",
                 response_schema=RewriteResponse,
             ),
