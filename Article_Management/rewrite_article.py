@@ -219,7 +219,7 @@ def execute_audit_and_correction_pipeline(client, source_title: str, source_text
         contents=user_input_draft,
         config=types.GenerateContentConfig(
             system_instruction=writer_prompt,
-            temperature=0.6,
+            temperature=0.4,
             max_output_tokens=6000,
             response_mime_type="application/json",
             response_schema=RewriteResponse,
