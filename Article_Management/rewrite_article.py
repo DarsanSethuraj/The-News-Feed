@@ -54,18 +54,36 @@ class RewriteResponse(BaseModel):
             "anchored to the source title."
         )
     )
+    paragraph_plan: List[str] = Field(
+        description=(
+            "Internal structural outline generated BEFORE writing 'content': list the planned output "
+            "paragraphs with a reorganized thematic flow and reordered internal points (for multi-paragraph "
+            "sources, explicitly regroup or reorder points across body paragraphs after the lead rather than "
+            "matching the source paragraph-by-paragraph), ensuring every source fact, named entity, "
+            "acronym, number, and qualifier is assigned to a paragraph."
+        )
+    )
     content: str = Field(
-        description="Restructured and rewritten Malayalam news article in clean HTML paragraphs (<p>)."
+        description="Restructured and rewritten Malayalam news article in clean HTML paragraphs (<p>) strictly following 'paragraph_plan'."
     )
 
 
 class AuditReport(BaseModel):
+    verification_notes: str = Field(
+        description=(
+            "Step-by-step audit BEFORE deciding 'has_faults': (1) list every named person/entity, "
+            "short-form acronym, discrete number, and key qualifier in the source and verify each "
+            "appears intact and unexpanded in the draft; (2) check all 4 draft titles for finite verbs, "
+            "Paragraph 1 exclusivity, conflation, or 4+ copied words; (3) compare draft paragraph/sentence "
+            "progression against the source for 1-to-1 mirroring."
+        )
+    )
     has_faults: bool = Field(
-        description="True ONLY if concrete numbers/names were dropped, Latin-script words were used, ungrounded details were added, source titles were altered, or any paragraph/sentence was copied nearly verbatim from the source."
+        description="True ONLY if concrete numbers/names/qualifiers were dropped, acronyms were expanded, Latin-script words were used, ungrounded details were added, source titles were conflated/altered/copied, or any paragraph/sentence was copied nearly verbatim or mirrored 1-to-1 from the source."
     )
     specific_faults: List[str] = Field(
         default_factory=list,
-        description="Precise list of specific factual errors, dropped numbers, Latin-script words, ungrounded details, or verbatim-copied passages that must be patched."
+        description="Precise list of specific factual errors, dropped numbers/actors/qualifiers, expanded acronyms, Latin-script words, ungrounded details, headline defects, or verbatim/1-to-1 mirrored passages that must be patched."
     )
 
 
@@ -123,6 +141,31 @@ def verify_and_clean_output(data: RewriteResponse) -> dict:
     }
 
 
+def _make_generation_config(
+    system_instruction: str,
+    response_schema,
+    max_output_tokens: int,
+    temperature: float,
+    thinking_level: str,
+) -> types.GenerateContentConfig:
+    """Builds a model-compatible GenerateContentConfig for Gemini 2.5 vs Gemini 3+/4+."""
+    kwargs = {
+        "system_instruction": system_instruction,
+        "max_output_tokens": max_output_tokens,
+        "response_mime_type": "application/json",
+        "response_schema": response_schema,
+    }
+    is_gemini_3_plus = any(tag in GEMINI_MODEL.lower() for tag in ("gemini-3", "gemini-4"))
+    supports_thinking_level = "thinking_level" in getattr(types.ThinkingConfig, "model_fields", {})
+
+    if is_gemini_3_plus and supports_thinking_level:
+        kwargs["thinking_config"] = types.ThinkingConfig(thinking_level=thinking_level)
+    else:
+        kwargs["temperature"] = temperature
+
+    return types.GenerateContentConfig(**kwargs)
+
+
 # ==========================================
 # 3. Multi-Stage Pipeline: Write -> Audit -> Patch
 # ==========================================
@@ -158,7 +201,7 @@ def execute_audit_and_correction_pipeline(client, source_title: str, source_text
 
             "3. DEEP RESTRUCTURING & PROPORTIONAL COMPLETENESS:\n"
             "   - Apply deep restructuring uniformly across EVERY paragraph from start to finish. Never rewrite only the opening paragraph and copy subsequent paragraphs verbatim or near-verbatim.\n"
-            "   - Break 1-to-1 sentence and paragraph alignment: Do NOT walk through the source text sentence-by-sentence in the same left-to-right progression, and do NOT map source '<p>' blocks 1-to-1. For multi-paragraph sources (3+ paragraphs), actively alter paragraph boundaries and thematic sequence after the lead (e.g., grouping primary actions/demands together and shifting background/impact context, or changing paragraph count and entry points—never mirroring Source P2 into Draft P2 and Source P3 into Draft P3). Within every multi-sentence paragraph, reorder the sequence of sentences/facts (starting paragraphs from a different substantive point than the source opening while preserving the dateline in Paragraph 1 and causal/chronological clarity).\n"
+            "   - Break 1-to-1 sentence and paragraph alignment: First design 'paragraph_plan' to reorganize the article's flow, then write 'content' from that plan. Do NOT walk through the source text sentence-by-sentence in the same left-to-right progression, and do NOT map source '<p>' blocks 1-to-1. For multi-paragraph sources (3+ paragraphs), actively alter paragraph boundaries and thematic sequence after the lead (e.g., grouping primary actions/demands together and shifting background/impact context, or changing paragraph count and entry points—never mirroring Source P2 into Draft P2 and Source P3 into Draft P3). Within every multi-sentence paragraph, reorder the sequence of sentences/facts (starting paragraphs from a different substantive point than the source opening while preserving the dateline in Paragraph 1 and causal/chronological clarity).\n"
             "   - Never copy clauses verbatim or reuse 4 or more consecutive words from any source sentence (excluding proper nouns, entity names, direct quotes, and exact numbers).\n"
             "   - Restructure syntax, invert clause orders, vary sentence openings (alternating naturally between actor-led, context-led, and outcome-led constructions), split or consolidate sentences, and use equivalent-intensity journalistic phrasing in active, flowing Malayalam. Never fake originality by keeping the source's sentence sequence while merely swapping synonyms, inventing awkward coinages, or padding repetitive auxiliary verb endings.\n"
             "   - Format the body into clean HTML paragraphs (<p>) proportional to the length and depth of the source material. Never omit substantive points, temporal markers, specific classifications or scope qualifiers, secondary context, qualifying conditions, or distinct statements merely to shorten the text. When the source contains an itemized list or enumeration of proper nouns and attributes, preserve every listed item accurately while freshly rephrasing the introductory framing or HTML list structure.\n"
@@ -172,7 +215,7 @@ def execute_audit_and_correction_pipeline(client, source_title: str, source_text
             "   - Exhaustive Numerical Retention: In any sequence, list, or statement containing multiple figures, every individual number must be explicitly retained. Never omit an intermediate value, baseline count, or qualifying quantity.\n"
             "   - Never convert digits into spelled-out Malayalam words under any circumstances.\n"
             "   - Never generalize, round off, or substitute exact figures with descriptive words.\n\n"
-            
+
             "6. DATELINE PRESERVATION:\n"
             "   - If the source begins with a reporting location, preserve it strictly as an isolated bold prefix in Malayalam at the very start of the first paragraph (format: '<p><b>[Location]:</b> ...</p>'). Never absorb it into the sentence grammar.\n"
             "   - If the source does NOT begin with a reporting location, do NOT invent, assume, or add any dateline prefix.\n\n"
@@ -219,12 +262,12 @@ def execute_audit_and_correction_pipeline(client, source_title: str, source_text
     resp_draft = client.models.generate_content(
         model=GEMINI_MODEL,
         contents=user_input_draft,
-        config=types.GenerateContentConfig(
+        config=_make_generation_config(
             system_instruction=writer_prompt,
-            temperature=0.4,
-            max_output_tokens=6000,
-            response_mime_type="application/json",
             response_schema=RewriteResponse,
+            max_output_tokens=12000,
+            temperature=0.4,
+            thinking_level="medium",
         ),
     )
     draft: RewriteResponse = resp_draft.parsed if resp_draft.parsed else RewriteResponse(**json.loads(resp_draft.text))
@@ -251,6 +294,7 @@ def execute_audit_and_correction_pipeline(client, source_title: str, source_text
         "11. VERBATIM COPYING & 1-TO-1 SENTENCE MIRRORING: Compare sentence progression and paragraph layout against the source. Did the draft follow the exact same sentence-by-sentence sequence as the source using only synonym swaps or verb-ending padding, mirror source '<p>' blocks 1-to-1 (for example, Draft Paragraph 2 covering the same points in the same order as Source Paragraph 2, and Draft Paragraph 3 covering the same points in the same order as Source Paragraph 3), copy any paragraph (especially Paragraph 2 onward or subheadings) nearly verbatim (excluding direct quotes and pure enumerations of proper nouns), or reuse 4 or more consecutive non-proper-noun words from the source text?\n\n"
 
         "DECISION CRITERIA (VERY IMPORTANT):\n"
+        "- Always fill 'verification_notes' FIRST by explicitly checking every actor, acronym, number, qualifier, headline, and paragraph order before setting 'has_faults'.\n"
         "- Set has_faults=true ONLY if one of the concrete defects above is present. List exact actionable instructions under specific_faults: 'Reorder and restructure 1-to-1 mirrored paragraph: [opening words]', 'Rewrite verbatim passage: [opening words]', 'Restore missing number: [value]', 'Replace Latin script text [word] with Malayalam', 'Restore entity [name]', 'Neutralize dramatic phrasing: [word]', 'Remove sensational modifier: [word]', 'Remove unauthorized acronym expansion: [expanded name] -> use [original acronym]' etc.\n"
         "- Do NOT flag genuinely reordered sentences, active sentence structures, clause inversions, or paragraph consolidation as faults. Distinct syntax AND varied sentence progression are desired and mandatory.\n"
         "- If all facts, numbers, names, and substantive details are preserved without outside injections or Latin-script words AND every paragraph shows genuine syntactic and structural reordering, set has_faults=false and leave specific_faults empty."
@@ -267,12 +311,12 @@ def execute_audit_and_correction_pipeline(client, source_title: str, source_text
     resp_audit = client.models.generate_content(
         model=GEMINI_MODEL,
         contents=user_input_audit,
-        config=types.GenerateContentConfig(
+        config=_make_generation_config(
             system_instruction=audit_prompt,
-            temperature=0.0,
-            max_output_tokens=2000,
-            response_mime_type="application/json",
             response_schema=AuditReport,
+            max_output_tokens=8000,
+            temperature=0.0,
+            thinking_level="high",
         ),
     )
     audit: AuditReport = resp_audit.parsed if resp_audit.parsed else AuditReport(**json.loads(resp_audit.text))
@@ -290,11 +334,11 @@ def execute_audit_and_correction_pipeline(client, source_title: str, source_text
             "CRITICAL CORRECTION RULES (NO UNDO LOOP):\n"
             "1. PRESERVE THE REWRITTEN SYNTAX: The 'Initial Draft' is your primary narrative baseline. "
             "Do NOT revert sentences, vocabulary, or clause structures back to the original source text.\n"
-            "2. SURGICAL REPAIR ONLY: Fix only the exact faults listed in 'Auditor Flags' (e.g. for any passage flagged as 1-to-1 mirrored or verbatim/copied, genuinely regroup paragraphs, reorder sentences/facts, and invert clause structures while keeping 100% of its facts—unless it is strictly an enumeration of proper nouns or a direct quote; restore an omitted quantitative value in Arabic digits or dropped qualifier; replace Latin-script English text with authentic Malayalam vocabulary; restore an omitted entity name/title; correct corrupted character combinations/typos; or excise an ungrounded detail).\n"
+            "2. SURGICAL REPAIR ONLY: Fix only the exact faults listed in 'Auditor Flags' (e.g. for any passage flagged as 1-to-1 mirrored or verbatim/copied, use 'paragraph_plan' to genuinely regroup paragraphs, reorder sentences/facts, and invert clause structures while keeping 100% of its facts—unless it is strictly an enumeration of proper nouns or a direct quote; restore an omitted quantitative value in Arabic digits or dropped qualifier; replace Latin-script English text with authentic Malayalam vocabulary; restore an omitted entity name/title; correct corrupted character combinations/typos; or excise an ungrounded detail).\n"
             "3. NO LOSS OF REWRITTEN QUALITY: Keep the fresh, active journalistic Malayalam prose intact while making the text 100% factually compliant.\n"
             "4. HEADLINES: Ensure all 4 titles use grammatically INCOMPLETE Malayalam newsdesk syntax (clipped elliptical segments joined by ':', ';', or ',' without closing finite/copula verbs), remain structurally distinct, preserve key specific terms/quotes, stay anchored to the 'Original Source Title', and draw facts strictly from ONLY the opening first paragraph."
         )
-        
+
         user_input_patch = (
             f"Auditor Flags to Fix:\n"
             f"{chr(10).join('- ' + f for f in audit.specific_faults)}\n\n"
@@ -307,12 +351,12 @@ def execute_audit_and_correction_pipeline(client, source_title: str, source_text
         resp_patch = client.models.generate_content(
             model=GEMINI_MODEL,
             contents=user_input_patch,
-            config=types.GenerateContentConfig(
+            config=_make_generation_config(
                 system_instruction=patch_prompt,
-                temperature=0.25,
-                max_output_tokens=6000,
-                response_mime_type="application/json",
                 response_schema=RewriteResponse,
+                max_output_tokens=12000,
+                temperature=0.25,
+                thinking_level="medium",
             ),
         )
         final_draft: RewriteResponse = resp_patch.parsed if resp_patch.parsed else RewriteResponse(**json.loads(resp_patch.text))
