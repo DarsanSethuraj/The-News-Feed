@@ -61,11 +61,11 @@ class RewriteResponse(BaseModel):
 
 class AuditReport(BaseModel):
     has_faults: bool = Field(
-        description="True ONLY if concrete numbers/names were dropped, Latin-script words were used, ungrounded details were added, or source titles were altered."
+        description="True ONLY if concrete numbers/names were dropped, Latin-script words were used, ungrounded details were added, source titles were altered, or any paragraph/sentence was copied nearly verbatim from the source."
     )
     specific_faults: List[str] = Field(
         default_factory=list,
-        description="Precise list of specific factual errors, dropped numbers, Latin-script words, or ungrounded details that must be patched."
+        description="Precise list of specific factual errors, dropped numbers, Latin-script words, ungrounded details, or verbatim-copied passages that must be patched."
     )
 
 
@@ -156,9 +156,10 @@ def execute_audit_and_correction_pipeline(client, source_title: str, source_text
             "   - Demographic and Group Composition: Maintain the exact demographic scope, gender classification, and collective composition of all described subjects. Never convert gender-neutral collective nouns into gender-specific terms, and never alter the demographic boundaries of any group.\n\n"
 
             "3. DEEP RESTRUCTURING & PROPORTIONAL COMPLETENESS:\n"
+            "   - Apply deep restructuring uniformly across EVERY paragraph from start to finish. Never rewrite only the opening paragraph and copy subsequent paragraphs verbatim or near-verbatim.\n"
             "   - Never mirror the source text sentence-by-sentence or copy clauses verbatim. Do not reuse 4 or more consecutive words from any source sentence (excluding proper nouns, entity names, and exact numbers).\n"
-            "   - Restructure syntax, invert clause orders, and vary sentence openings into active, flowing journalistic Malayalam.\n"
-            "   - Format the body into clean HTML paragraphs (<p>) proportional to the length and depth of the source material. Never omit substantive points, secondary context, qualifying conditions, or distinct statements merely to shorten the text.\n\n"
+            "   - Restructure syntax, invert clause orders, vary sentence openings (alternating naturally between actor-led, context-led, and outcome-led constructions), split or consolidate sentences where appropriate, and substitute connectors and reporting structures with equivalent-intensity journalistic phrasing in active, flowing Malayalam.\n"
+            "   - Format the body into clean HTML paragraphs (<p>) proportional to the length and depth of the source material. Never omit substantive points, secondary context, qualifying conditions, or distinct statements merely to shorten the text.\n"
             "   - Never drop or generalize specific background anecdotes, defining historical milestones, or illustrative traits into vague generic descriptions; retain concrete details while freshly rephrasing their syntax.\n\n"
 
             "4. PROPER NOUN & ACTOR COMPLETENESS:\n"
@@ -218,7 +219,7 @@ def execute_audit_and_correction_pipeline(client, source_title: str, source_text
         contents=user_input_draft,
         config=types.GenerateContentConfig(
             system_instruction=writer_prompt,
-            temperature=0.3,
+            temperature=0.6,
             max_output_tokens=6000,
             response_mime_type="application/json",
             response_schema=RewriteResponse,
@@ -245,11 +246,12 @@ def execute_audit_and_correction_pipeline(client, source_title: str, source_text
         "8. DRAMATIC ESCALATION & HYPERBOLE: Did the draft add unstated emotional intensifiers, sensational adjectives, or escalate the intensity of statements, disagreements, or actions beyond the plain wording of the source?\n\n"
         "9. UNAUTHORIZED ACRONYM EXPANSION: Did the draft unpack, expand, or resolve ANY acronym, abbreviation, or short-form entity into a full name that does NOT appear verbatim in the source text? (If the source uses only an acronym, any expanded full name in the draft is an immediate defect).\n\n"
         "10. HEADLINE ELLIPSIS, SCOPE & FIDELITY: Did ANY of the 4 draft titles (a) read as a grammatically complete sentence or close with a finite/copula verb instead of incomplete elliptical Malayalam headline syntax (nominal, '-ഇൽ' state, '-ഉമായി', non-finite participial, or verbless attribution), (b) include facts from paragraph 2 or later instead of strictly the opening paragraph and source title, (c) drift away from the ORIGINAL SOURCE TITLE's core focus, (d) replace a key quote or specific term with a vague generic label, (e) near-duplicate another draft title, or (f) violate Rules 1–9?\n\n"
+        "11. VERBATIM COPYING / INSUFFICIENT REWRITING: Did the draft mirror the source sentence-by-sentence, copy any paragraph (especially Paragraph 2 onward) nearly verbatim, or reuse 4 or more consecutive non-proper-noun words from the source text?\n\n"
 
         "DECISION CRITERIA (VERY IMPORTANT):\n"
-        "- Set has_faults=true ONLY if one of the concrete defects above is present. List exact actionable instructions under specific_faults: 'Restore missing number: [value]', 'Replace Latin script text [word] with Malayalam', 'Restore entity [name]', 'Neutralize dramatic phrasing: [word]', 'Remove sensational modifier: [word]', 'Remove unauthorized acronym expansion: [expanded name] -> use [original acronym]' etc.\n"
+        "- Set has_faults=true ONLY if one of the concrete defects above is present. List exact actionable instructions under specific_faults: 'Rewrite verbatim passage: [opening words]', 'Restore missing number: [value]', 'Replace Latin script text [word] with Malayalam', 'Restore entity [name]', 'Neutralize dramatic phrasing: [word]', 'Remove sensational modifier: [word]', 'Remove unauthorized acronym expansion: [expanded name] -> use [original acronym]' etc.\n"
         "- Do NOT flag fresh phrasing, active sentence structures, clause inversions, or paragraph consolidation as faults. Distinct syntax is desired and mandatory.\n"
-        "- If all facts, numbers, names, and substantive details are preserved without outside injections or Latin-script words, set has_faults=false and leave specific_faults empty."
+        "- If all facts, numbers, names, and substantive details are preserved without outside injections or Latin-script words AND every paragraph is freshly restructured, set has_faults=false and leave specific_faults empty."
     )
 
     user_input_audit = (
@@ -286,7 +288,7 @@ def execute_audit_and_correction_pipeline(client, source_title: str, source_text
             "CRITICAL CORRECTION RULES (NO UNDO LOOP):\n"
             "1. PRESERVE THE REWRITTEN SYNTAX: The 'Initial Draft' is your primary narrative baseline. "
             "Do NOT revert sentences, vocabulary, or clause structures back to the original source text.\n"
-            "2. SURGICAL REPAIR ONLY: Fix only the exact faults listed in 'Auditor Flags' (e.g. restore an omitted quantitative value in Arabic digits, replace Latin-script English text with authentic Malayalam vocabulary, restore an omitted entity name/title, correct corrupted character combinations/typos, or excise an ungrounded detail).\n"
+            "2. SURGICAL REPAIR ONLY: Fix only the exact faults listed in 'Auditor Flags' (e.g. completely restructure and paraphrase any passage flagged as verbatim/copied while keeping 100% of its facts, restore an omitted quantitative value in Arabic digits, replace Latin-script English text with authentic Malayalam vocabulary, restore an omitted entity name/title, correct corrupted character combinations/typos, or excise an ungrounded detail).\n"
             "3. NO LOSS OF REWRITTEN QUALITY: Keep the fresh, active journalistic Malayalam prose intact while making the text 100% factually compliant.\n"
             "4. HEADLINES: Ensure all 4 titles use grammatically INCOMPLETE Malayalam newsdesk syntax (clipped elliptical segments joined by ':', ';', or ',' without closing finite/copula verbs), remain structurally distinct, preserve key specific terms/quotes, stay anchored to the 'Original Source Title', and draw facts strictly from ONLY the opening first paragraph."
         )
@@ -305,7 +307,7 @@ def execute_audit_and_correction_pipeline(client, source_title: str, source_text
             contents=user_input_patch,
             config=types.GenerateContentConfig(
                 system_instruction=patch_prompt,
-                temperature=0.3,
+                temperature=0.45,
                 max_output_tokens=6000,
                 response_mime_type="application/json",
                 response_schema=RewriteResponse,
