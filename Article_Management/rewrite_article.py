@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 # Model configuration
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 
 # Configure available API keys
 GEMINI_KEYS = [
@@ -54,17 +54,8 @@ class RewriteResponse(BaseModel):
             "anchored to the source title."
         )
     )
-    paragraph_plan: List[str] = Field(
-        description=(
-            "Internal structural outline generated BEFORE writing 'content': list the planned output "
-            "paragraphs with a reorganized thematic flow and reordered internal points (for multi-paragraph "
-            "sources, explicitly regroup or reorder points across body paragraphs after the lead rather than "
-            "matching the source paragraph-by-paragraph), ensuring every source fact, named entity, "
-            "acronym, and qualifier is assigned to a paragraph."
-        )
-    )
     content: str = Field(
-        description="Restructured and rewritten Malayalam news article in clean HTML paragraphs (<p>) strictly following 'paragraph_plan'."
+        description="Restructured and rewritten Malayalam news article in clean HTML paragraphs (<p>)."
     )
 
 
@@ -167,7 +158,7 @@ def execute_audit_and_correction_pipeline(client, source_title: str, source_text
 
             "3. DEEP RESTRUCTURING & PROPORTIONAL COMPLETENESS:\n"
             "   - Apply deep restructuring uniformly across EVERY paragraph from start to finish. Never rewrite only the opening paragraph and copy subsequent paragraphs verbatim or near-verbatim.\n"
-            "   - Break 1-to-1 sentence and paragraph alignment: First design 'paragraph_plan' to reorganize the article's flow, then write 'content' from that plan. Do NOT walk through the source text sentence-by-sentence in the same left-to-right progression, and do NOT map source '<p>' blocks 1-to-1. For multi-paragraph sources (3+ paragraphs), actively alter paragraph boundaries and thematic sequence after the lead (e.g., grouping primary actions/demands together and shifting background/impact context, or changing paragraph count and entry points—never mirroring Source P2 into Draft P2 and Source P3 into Draft P3). Within every multi-sentence paragraph, reorder the sequence of sentences/facts (starting paragraphs from a different substantive point than the source opening while preserving the dateline in Paragraph 1 and causal/chronological clarity).\n"
+            "   - Break 1-to-1 sentence and paragraph alignment: Do NOT walk through the source text sentence-by-sentence in the same left-to-right progression, and do NOT map source '<p>' blocks 1-to-1. For multi-paragraph sources (3+ paragraphs), actively alter paragraph boundaries and thematic sequence after the lead (e.g., grouping primary actions/demands together and shifting background/impact context, or changing paragraph count and entry points—never mirroring Source P2 into Draft P2 and Source P3 into Draft P3). Within every multi-sentence paragraph, reorder the sequence of sentences/facts (starting paragraphs from a different substantive point than the source opening while preserving the dateline in Paragraph 1 and causal/chronological clarity).\n"
             "   - Never copy clauses verbatim or reuse 4 or more consecutive words from any source sentence (excluding proper nouns, entity names, direct quotes, and exact numbers).\n"
             "   - Restructure syntax, invert clause orders, vary sentence openings (alternating naturally between actor-led, context-led, and outcome-led constructions), split or consolidate sentences, and use equivalent-intensity journalistic phrasing in active, flowing Malayalam. Never fake originality by keeping the source's sentence sequence while merely swapping synonyms, inventing awkward coinages, or padding repetitive auxiliary verb endings.\n"
             "   - Format the body into clean HTML paragraphs (<p>) proportional to the length and depth of the source material. Never omit substantive points, temporal markers, specific classifications or scope qualifiers, secondary context, qualifying conditions, or distinct statements merely to shorten the text. When the source contains an itemized list or enumeration of proper nouns and attributes, preserve every listed item accurately while freshly rephrasing the introductory framing or HTML list structure.\n"
@@ -230,8 +221,8 @@ def execute_audit_and_correction_pipeline(client, source_title: str, source_text
         contents=user_input_draft,
         config=types.GenerateContentConfig(
             system_instruction=writer_prompt,
-            max_output_tokens=12000,
-            thinking_config=types.ThinkingConfig(thinking_level="medium"),
+            temperature=0.4,
+            max_output_tokens=6000,
             response_mime_type="application/json",
             response_schema=RewriteResponse,
         ),
@@ -278,8 +269,8 @@ def execute_audit_and_correction_pipeline(client, source_title: str, source_text
         contents=user_input_audit,
         config=types.GenerateContentConfig(
             system_instruction=audit_prompt,
-            max_output_tokens=8000,
-            thinking_config=types.ThinkingConfig(thinking_level="high"),
+            temperature=0.0,
+            max_output_tokens=2000,
             response_mime_type="application/json",
             response_schema=AuditReport,
         ),
@@ -299,7 +290,7 @@ def execute_audit_and_correction_pipeline(client, source_title: str, source_text
             "CRITICAL CORRECTION RULES (NO UNDO LOOP):\n"
             "1. PRESERVE THE REWRITTEN SYNTAX: The 'Initial Draft' is your primary narrative baseline. "
             "Do NOT revert sentences, vocabulary, or clause structures back to the original source text.\n"
-            "2. SURGICAL REPAIR ONLY: Fix only the exact faults listed in 'Auditor Flags' (e.g. for any passage flagged as 1-to-1 mirrored or verbatim/copied, use 'paragraph_plan' to genuinely regroup paragraphs, reorder sentences/facts, and invert clause structures while keeping 100% of its facts—unless it is strictly an enumeration of proper nouns or a direct quote; restore an omitted quantitative value in Arabic digits or dropped qualifier; replace Latin-script English text with authentic Malayalam vocabulary; restore an omitted entity name/title; correct corrupted character combinations/typos; or excise an ungrounded detail).\n"
+            "2. SURGICAL REPAIR ONLY: Fix only the exact faults listed in 'Auditor Flags' (e.g. for any passage flagged as 1-to-1 mirrored or verbatim/copied, genuinely regroup paragraphs, reorder sentences/facts, and invert clause structures while keeping 100% of its facts—unless it is strictly an enumeration of proper nouns or a direct quote; restore an omitted quantitative value in Arabic digits or dropped qualifier; replace Latin-script English text with authentic Malayalam vocabulary; restore an omitted entity name/title; correct corrupted character combinations/typos; or excise an ungrounded detail).\n"
             "3. NO LOSS OF REWRITTEN QUALITY: Keep the fresh, active journalistic Malayalam prose intact while making the text 100% factually compliant.\n"
             "4. HEADLINES: Ensure all 4 titles use grammatically INCOMPLETE Malayalam newsdesk syntax (clipped elliptical segments joined by ':', ';', or ',' without closing finite/copula verbs), remain structurally distinct, preserve key specific terms/quotes, stay anchored to the 'Original Source Title', and draw facts strictly from ONLY the opening first paragraph."
         )
@@ -318,8 +309,8 @@ def execute_audit_and_correction_pipeline(client, source_title: str, source_text
             contents=user_input_patch,
             config=types.GenerateContentConfig(
                 system_instruction=patch_prompt,
-                max_output_tokens=12000,
-                thinking_config=types.ThinkingConfig(thinking_level="medium"),
+                temperature=0.25,
+                max_output_tokens=6000,
                 response_mime_type="application/json",
                 response_schema=RewriteResponse,
             ),
