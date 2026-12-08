@@ -52,6 +52,8 @@ services:
       - "8000:8000"
 
     # deleted volumes for backend for good deployment
+    volumes:
+      - uploads_data:/app/uploads
 
     depends_on:
       db:
@@ -74,6 +76,7 @@ services:
 
     volumes:
       - .:/app
+      - uploads_data:/app/uploads
 
     depends_on:
       db:
@@ -107,5 +110,6 @@ services:
 volumes:
   postgres_data:
   redis_data:
+  uploads_data:
   
   

@@ -32,6 +32,12 @@ from Client_Management.client_edit import router as edit_client_router
 
 from Article_Management.rewrite_article import router as rewrite_article_router
 
+from pathlib import Path
+from fastapi.staticfiles import StaticFiles
+
+Path("uploads/articles").mkdir(parents=True, exist_ok=True)
+app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")
+
 
 app = FastAPI()
 

@@ -2,7 +2,7 @@ import requests
 from bs4 import BeautifulSoup
 import json
 import re
-
+from image_mirror import mirror_article_image
 
 REMOVE_WORDS = [
     "മാധ്യമം",
@@ -124,6 +124,8 @@ def madhyamam_scraper(url: str):
 
     if not image_url:
         raise Exception("No image found")
+
+    image_url = mirror_article_image(image_url, referer=url)
 
 
     # Content

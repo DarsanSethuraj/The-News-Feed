@@ -7,6 +7,7 @@ import Scrapers.madhyamam_scraper
 import Scrapers.news18_scraper
 
 
+
 BANNED_PHRASES = [
     "read more",
     "advertisement",
