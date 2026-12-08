@@ -5,6 +5,7 @@ from database import SessionLocal
 from models import Article
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from image_mirror import mirror_article_image
 
 from scraper import scrape_article
 
@@ -73,6 +74,7 @@ def fetch_all_feeds():
 
                 try:
                     scraped = scrape_article(link)
+                    scraped["image_url"] = mirror_article_image(scraped["image_url"], referer=link)
                     published_at = parse_published_at(entry)
 
                     article = Article(
