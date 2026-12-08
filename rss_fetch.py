@@ -1,3 +1,4 @@
+import time
 from celery_app import celery
 import feedparser
 import requests
@@ -5,7 +6,6 @@ from database import SessionLocal
 from models import Article
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from image_mirror import mirror_article_image
 
 from scraper import scrape_article
 
@@ -25,6 +25,25 @@ HEADERS = {
     "Accept": "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
     "Accept-Language": "en-US,en;q=0.9",
 }
+
+
+def _open_madhyamam_context():
+    from playwright.sync_api import sync_playwright
+
+    pw = sync_playwright().start()
+    browser = pw.chromium.launch(headless=True)
+    context = browser.new_context(user_agent=HEADERS["User-Agent"])
+    page = context.new_page()
+    try:
+        page.goto("https://www.madhyamam.com/", wait_until="domcontentloaded", timeout=20_000)
+        deadline = time.time() + 12.0
+        while time.time() < deadline:
+            if any(c["name"] == "aws-waf-token" for c in context.cookies()):
+                break
+            page.wait_for_timeout(400)
+    finally:
+        page.close()
+    return pw, browser, context
 
 
 def parse_published_at(entry) -> datetime:
@@ -48,13 +67,26 @@ def parse_published_at(entry) -> datetime:
 @celery.task
 def fetch_all_feeds():
     db = SessionLocal()
+    pw = browser = madhyamam_ctx = None
 
     try:
         for url in FEEDS:
             try:
                 res = requests.get(url, headers=HEADERS, timeout=15)
-                res.raise_for_status()
-                feed = feedparser.parse(res.content)
+                is_waf = res.status_code == 202 or res.headers.get("x-amzn-waf-action") == "challenge"
+                if is_waf and "madhyamam.com" in url:
+                    if madhyamam_ctx is None:
+                        pw, browser, madhyamam_ctx = _open_madhyamam_context()
+                    pw_res = madhyamam_ctx.request.get(url, headers=HEADERS, timeout=15_000)
+                    feed = feedparser.parse(pw_res.body())
+                else:
+                    res.raise_for_status()
+                    feed = feedparser.parse(res.content)
+                    if "madhyamam.com" in url and not feed.entries:
+                        if madhyamam_ctx is None:
+                            pw, browser, madhyamam_ctx = _open_madhyamam_context()
+                        pw_res = madhyamam_ctx.request.get(url, headers=HEADERS, timeout=15_000)
+                        feed = feedparser.parse(pw_res.body())
             except Exception as e:
                 print(f"Feed fetch failed for {url}: {e}")
                 continue
@@ -73,8 +105,8 @@ def fetch_all_feeds():
                     continue
 
                 try:
-                    scraped = scrape_article(link)
-                    scraped["image_url"] = mirror_article_image(scraped["image_url"], referer=link)
+                    ctx = madhyamam_ctx if "madhyamam.com" in link else None
+                    scraped = scrape_article(link, playwright_context=ctx)
                     published_at = parse_published_at(entry)
 
                     article = Article(
@@ -98,4 +130,14 @@ def fetch_all_feeds():
                     continue
 
     finally:
+        if browser:
+            try:
+                browser.close()
+            except Exception:
+                pass
+        if pw:
+            try:
+                pw.stop()
+            except Exception:
+                pass
         db.close()

@@ -44,7 +44,7 @@ BANNED_PHRASES = [
     "madhyamam"
     ]
 
-def madhyamam_scraper(url: str):
+def madhyamam_scraper(url: str, playwright_context=None):
 
     if "video" in url or "/gallery/" in url or "/multimedia/" in url or "/webstories/" in url:
         raise Exception("Skipping video/gallery link")    
@@ -62,11 +62,19 @@ def madhyamam_scraper(url: str):
         "Accept-Language": "en-US,en;q=0.9",
     }
 
-    res = requests.get(url, headers=headers, timeout=10)
-    res.raise_for_status()
+    if playwright_context is not None:
+        pw_res = playwright_context.request.get(url, headers=headers, timeout=15_000)
+        if pw_res.status != 200:
+            raise Exception(f"Madhyamam Playwright fetch failed: HTTP {pw_res.status}")
+        html_text = pw_res.text()
+    else:
+        res = requests.get(url, headers=headers, timeout=10)
+        if res.status_code == 202 or res.headers.get("x-amzn-waf-action") == "challenge":
+            raise Exception("Madhyamam blocked by AWS WAF (202 challenge)")
+        res.raise_for_status()
+        html_text = res.text
 
-    soup = BeautifulSoup(res.text, "html.parser")
-
+    soup = BeautifulSoup(html_text, "html.parser")
     # Title
     title = soup.find("h1").get_text(strip=True) if soup.find("h1") else "No Title"
 
@@ -125,7 +133,7 @@ def madhyamam_scraper(url: str):
     if not image_url:
         raise Exception("No image found")
 
-    image_url = mirror_article_image(image_url, referer=url)
+    image_url = mirror_article_image(image_url, referer=url, playwright_context=playwright_context)
 
 
     # Content

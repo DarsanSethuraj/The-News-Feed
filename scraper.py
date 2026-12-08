@@ -21,10 +21,10 @@ SCRAPER_REGISTRY = {
     "malayalam.news18.com": Scrapers.news18_scraper.news18_scraper
 }
 
-def scrape_article(url: str):
-
-    
+def scrape_article(url: str, playwright_context=None):
     for domain, scraper in SCRAPER_REGISTRY.items():
         if domain in url:
+            if domain == "madhyamam.com":
+                return scraper(url, playwright_context=playwright_context)
             return scraper(url)
 
