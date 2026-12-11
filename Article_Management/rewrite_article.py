@@ -391,6 +391,29 @@ def _mask_key(key_name: str, api_key: str) -> str:
     return f"{key_name} (...{suffix})"
 
 
+def _summarize_gemini_error(safe_err: str) -> tuple[str, str]:
+    """Maps verbose Gemini/SDK exceptions to a short code and human-readable reason."""
+    lower = safe_err.lower()
+
+    if "503" in lower or "unavailable" in lower or "high demand" in lower:
+        return "503", "High demand"
+    if "429" in lower or "resource_exhausted" in lower or "quota" in lower:
+        return "429", "Quota / rate limit"
+    if "403" in lower or "permission_denied" in lower:
+        if "free tier" in lower:
+            return "403", "Free tier unavailable"
+        return "403", "Permission denied"
+    if "404" in lower or "not_found" in lower:
+        return "404", "Model not found"
+    if "timed out" in lower or "timeout" in lower:
+        return "TIMEOUT", "Timed out"
+    if "400" in lower or "invalid_argument" in lower:
+        return "400", "Invalid request"
+
+    first_line = safe_err.splitlines()[0].strip() if safe_err else "Unknown error"
+    return "ERR", first_line[:60]
+
+
 def call_gemini_with_failover(source_title: str, source_text: str, article_id: int) -> dict:
     """Executes the pipeline across all keys, falling back to GEMINI_FALLBACK_MODEL if needed."""
     if not GEMINI_KEYS:
@@ -400,7 +423,6 @@ def call_gemini_with_failover(source_title: str, source_text: str, article_id: i
     if GEMINI_FALLBACK_MODEL and GEMINI_FALLBACK_MODEL != GEMINI_MODEL:
         models_to_try.append(GEMINI_FALLBACK_MODEL)
 
-    last_error = None
     attempts = []
 
     for model_name in models_to_try:
@@ -419,10 +441,8 @@ def call_gemini_with_failover(source_title: str, source_text: str, article_id: i
                 result = execute_audit_and_correction_pipeline(
                     client, source_title, source_text, article_id, model_name=model_name
                 )
-                if attempts:
-                    result["key_used"] = f"{masked} ({model_name}) | failed before: {', '.join(attempts)}"
-                else:
-                    result["key_used"] = f"{masked} ({model_name})"
+                result["key_used"] = f"{masked} · {model_name}"
+                result["attempts"] = attempts
                 logger.info(f"Finished rewrite for article {article_id} using {masked} ({model_name})")
                 return result
 
@@ -430,25 +450,28 @@ def call_gemini_with_failover(source_title: str, source_text: str, article_id: i
                 raise
             except Exception as e:
                 safe_err = str(e).replace(api_key, f"...{api_key[-4:]}")
-                last_error = safe_err
-                err_msg = safe_err.lower()
-                short_err = safe_err.splitlines()[0][:100]
-                attempts.append(f"{masked} [{model_name}]: {short_err}")
+                err_code, err_reason = _summarize_gemini_error(safe_err)
+                attempts.append({
+                    "key": masked,
+                    "model": model_name,
+                    "code": err_code,
+                    "reason": err_reason,
+                })
                 logger.warning(f"Gemini {masked} ({model_name}) failed on article {article_id}: {safe_err}")
 
-                if "503" in err_msg or "unavailable" in err_msg or "high demand" in err_msg:
+                if err_code == "503":
                     saw_503_for_model = True
-                    # One key hit 503 for this model — try remaining keys or move to fallback model
-                    continue
-
                 continue
 
         if saw_503_for_model:
-            logger.warning(f"Article {article_id}: {model_name} had 503 unavailability; trying fallback model if configured.")
+            logger.warning(f"Article {article_id}: {model_name} hit 503 unavailability; trying fallback model if configured.")
 
     raise HTTPException(
         status_code=502,
-        detail=f"All Gemini keys/models failed. Attempts: {' | '.join(attempts)} | Last error: {last_error}",
+        detail={
+            "message": "All Gemini keys/models failed.",
+            "attempts": attempts,
+        },
     )
 
 
@@ -495,6 +518,7 @@ def rewrite_article(article_id: int, admin=Depends(verify_admin)):
             "success": True,
             "article_id": article_id,
             "key_used": result.get("key_used"),
+            "attempts": result.get("attempts", []),
             "titles": result["titles"],
             "content": result["content"],
         }
