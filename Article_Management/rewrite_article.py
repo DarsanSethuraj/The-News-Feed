@@ -17,6 +17,11 @@ from Authentication.admin_auth import verify_admin
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+if not logger.handlers:
+    _handler = logging.StreamHandler()
+    _handler.setFormatter(logging.Formatter("%(levelname)s [%(name)s] %(message)s"))
+    logger.addHandler(_handler)
+logger.setLevel(logging.INFO)
 
 # Model configuration
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
@@ -29,6 +34,8 @@ GEMINI_KEYS = [
     ("KEY_4", os.getenv("GEMINI_API_KEY_4")),
     ("KEY_5", os.getenv("GEMINI_API_KEY_5")),
     ("KEY_6", os.getenv("GEMINI_API_KEY_6")),
+    ("KEY_7", os.getenv("GEMINI_API_KEY_7")),
+    ("KEY_8", os.getenv("GEMINI_API_KEY_8")),
 ]
 GEMINI_KEYS = [(name, key) for name, key in GEMINI_KEYS if key]
 
@@ -374,14 +381,23 @@ def execute_audit_and_correction_pipeline(client, source_title: str, source_text
 # 4. Failover Engine & API Runner
 # ==========================================
 
+def _mask_key(key_name: str, api_key: str) -> str:
+    suffix = api_key[-4:] if len(api_key) >= 4 else "****"
+    return f"{key_name} (...{suffix})"
+
+
 def call_gemini_with_failover(source_title: str, source_text: str, article_id: int) -> dict:
     """Executes the pipeline with multi-key failover and timeout."""
     if not GEMINI_KEYS:
         raise HTTPException(status_code=500, detail="No Gemini API keys configured.")
 
     last_error = None
+    attempts = []
 
     for key_name, api_key in GEMINI_KEYS:
+        masked = _mask_key(key_name, api_key)
+        logger.info(f"Article {article_id}: Trying {masked} ({GEMINI_MODEL})")
+
         try:
             client = genai.Client(
                 api_key=api_key,
@@ -389,27 +405,33 @@ def call_gemini_with_failover(source_title: str, source_text: str, article_id: i
             )
 
             result = execute_audit_and_correction_pipeline(client, source_title, source_text, article_id)
-            result["key_used"] = f"{key_name} ({GEMINI_MODEL})"
-            logger.info(f"Successfully finished rewrite for article {article_id} using {key_name}")
+            if attempts:
+                result["key_used"] = f"{masked} ({GEMINI_MODEL}) | failed before: {', '.join(attempts)}"
+            else:
+                result["key_used"] = f"{masked} ({GEMINI_MODEL})"
+            logger.info(f"Successfully finished rewrite for article {article_id} using {masked}")
             return result
 
         except HTTPException:
             raise
         except Exception as e:
-            last_error = e
-            err_msg = str(e).lower()
-            logger.warning(f"Gemini {key_name} failed on article {article_id}: {e}")
+            safe_err = str(e).replace(api_key, f"...{api_key[-4:]}")
+            last_error = safe_err
+            err_msg = safe_err.lower()
+            short_err = safe_err.splitlines()[0][:120]
+            attempts.append(f"{masked}: {short_err}")
+            logger.warning(f"Gemini {masked} failed on article {article_id}: {safe_err}")
 
             if "timed out" in err_msg or "timeout" in err_msg:
                 raise HTTPException(
                     status_code=504,
-                    detail="Gemini API timed out during generation. Please try again.",
+                    detail=f"Timed out on {masked} ({GEMINI_MODEL}). Tried: {' | '.join(attempts)}",
                 )
 
             if "503" in err_msg or "unavailable" in err_msg or "high demand" in err_msg:
                 raise HTTPException(
                     status_code=503,
-                    detail="Google Gemini is currently experiencing high demand. Please try again in 1–2 minutes.",
+                    detail=f"503 High demand on {masked} ({GEMINI_MODEL}). Tried: {' | '.join(attempts)}",
                 )
 
             if "429" in err_msg or "resource_exhausted" in err_msg or "quota" in err_msg:
@@ -418,14 +440,14 @@ def call_gemini_with_failover(source_title: str, source_text: str, article_id: i
             if "404" in err_msg or "not_found" in err_msg:
                 raise HTTPException(
                     status_code=502,
-                    detail=f"Model '{GEMINI_MODEL}' not found or unsupported.",
+                    detail=f"Model '{GEMINI_MODEL}' not found on {masked}. Tried: {' | '.join(attempts)}",
                 )
 
             continue
 
     raise HTTPException(
         status_code=502,
-        detail=f"All Gemini API keys failed during pipeline. Last error: {last_error}",
+        detail=f"All Gemini keys failed ({GEMINI_MODEL}). Attempts: {' | '.join(attempts)} | Last error: {last_error}",
     )
 
 
