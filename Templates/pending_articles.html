@@ -312,6 +312,10 @@
                 Select a headline and review the rewritten article below.
             </p>
 
+            <div id="rewrite-key-summary-{{ article.id }}"
+                 style="display: none; margin-bottom: 14px;">
+            </div>
+
             <!-- FOUR ALTERNATIVE TITLES -->
             <div style="margin-bottom: 16px;">
                 <h4 style="margin-bottom: 8px;">Choose a headline</h4>
@@ -1618,39 +1622,143 @@
     <!-- AI ARTICLE REWRITE -->
 
     <script>
-        // Keep results in memory for the current page session.
         const rewriteResults = {};
         const rewritingArticles = new Set();
 
+        function renderKeySummary(articleId, options) {
+            const box = document.getElementById(`rewrite-key-summary-${articleId}`);
+            if (!box) return;
+
+            const { success, keyUsed, message, attempts = [] } = options;
+            box.replaceChildren();
+            box.style.display = "block";
+            box.style.padding = "10px 12px";
+            box.style.borderRadius = "8px";
+            box.style.fontSize = "13px";
+            box.style.border = success ? "1px solid #bbf7d0" : "1px solid #fecaca";
+            box.style.background = success ? "#f0fdf4" : "#fef2f2";
+
+            // Top headline row
+            const topRow = document.createElement("div");
+            topRow.style.cssText =
+                "display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;";
+
+            const mainBadge = document.createElement("span");
+            mainBadge.style.cssText = success
+                ? "font-weight:bold;color:#166534;"
+                : "font-weight:bold;color:#991b1b;";
+            mainBadge.textContent = success
+                ? `✓ Active key: ${keyUsed}`
+                : `✕ ${message || "Rewrite failed"}`;
+            topRow.appendChild(mainBadge);
+
+            // Grouped count summary + toggle button when fallback attempts occurred
+            if (attempts.length > 0) {
+                const counts = {};
+                attempts.forEach(a => {
+                    const label = `${a.code} ${a.reason}`;
+                    counts[label] = (counts[label] || 0) + 1;
+                });
+                const summaryText = Object.entries(counts)
+                    .map(([label, count]) => `${count}× ${label}`)
+                    .join(" • ");
+
+                const rightGroup = document.createElement("div");
+                rightGroup.style.cssText = "display:flex;align-items:center;gap:8px;flex-wrap:wrap;";
+
+                const summarySpan = document.createElement("span");
+                summarySpan.style.cssText = "color:#555;font-size:12px;";
+                summarySpan.textContent = `${attempts.length} skipped (${summaryText})`;
+                rightGroup.appendChild(summarySpan);
+
+                const toggleBtn = document.createElement("button");
+                toggleBtn.type = "button";
+                toggleBtn.textContent = success ? "Show details ▾" : "Hide details ▴";
+                toggleBtn.style.cssText =
+                    "padding:3px 8px;font-size:12px;border:1px solid #d1d5db;" +
+                    "border-radius:5px;background:white;color:#374151;cursor:pointer;";
+                rightGroup.appendChild(toggleBtn);
+                topRow.appendChild(rightGroup);
+                box.appendChild(topRow);
+
+                // Clean table of attempts (collapsed on success, open on failure)
+                const detailsWrap = document.createElement("div");
+                detailsWrap.style.display = success ? "none" : "block";
+                detailsWrap.style.marginTop = "10px";
+
+                const table = document.createElement("table");
+                table.style.cssText =
+                    "width:100%;border-collapse:collapse;background:white;" +
+                    "border:1px solid #e5e7eb;border-radius:6px;overflow:hidden;font-size:12px;";
+
+                const thead = document.createElement("thead");
+                const headRow = document.createElement("tr");
+                headRow.style.background = "#f9fafb";
+                ["Key", "Model", "Status"].forEach(col => {
+                    const th = document.createElement("th");
+                    th.textContent = col;
+                    th.style.cssText = "text-align:left;padding:6px 8px;border-bottom:1px solid #e5e7eb;color:#374151;";
+                    headRow.appendChild(th);
+                });
+                thead.appendChild(headRow);
+                table.appendChild(thead);
+
+                const tbody = document.createElement("tbody");
+                attempts.forEach(a => {
+                    const tr = document.createElement("tr");
+
+                    const tdKey = document.createElement("td");
+                    tdKey.textContent = a.key;
+                    tdKey.style.cssText = "padding:6px 8px;border-bottom:1px solid #f3f4f6;font-family:monospace;";
+
+                    const tdModel = document.createElement("td");
+                    tdModel.textContent = a.model;
+                    tdModel.style.cssText = "padding:6px 8px;border-bottom:1px solid #f3f4f6;color:#4b5563;";
+
+                    const tdStatus = document.createElement("td");
+                    tdStatus.style.cssText = "padding:6px 8px;border-bottom:1px solid #f3f4f6;";
+
+                    const pill = document.createElement("span");
+                    const isHardErr = a.code === "403" || a.code === "404";
+                    pill.style.cssText = isHardErr
+                        ? "display:inline-block;padding:2px 7px;border-radius:999px;background:#fee2e2;color:#991b1b;font-weight:bold;"
+                        : "display:inline-block;padding:2px 7px;border-radius:999px;background:#fef3c7;color:#92400e;font-weight:bold;";
+                    pill.textContent = `${a.code} · ${a.reason}`;
+                    tdStatus.appendChild(pill);
+
+                    tr.append(tdKey, tdModel, tdStatus);
+                    tbody.appendChild(tr);
+                });
+
+                table.appendChild(tbody);
+                detailsWrap.appendChild(table);
+                box.appendChild(detailsWrap);
+
+                toggleBtn.addEventListener("click", function () {
+                    const isHidden = detailsWrap.style.display === "none";
+                    detailsWrap.style.display = isHidden ? "block" : "none";
+                    toggleBtn.textContent = isHidden ? "Hide details ▴" : "Show details ▾";
+                });
+            } else {
+                box.appendChild(topRow);
+            }
+        }
+
         async function rewriteArticle(articleId, forceFresh = false) {
-            const panel = document.getElementById(
-                `rewrite-panel-${articleId}`
-            );
-            const button = document.getElementById(
-                `rewrite-button-${articleId}`
-            );
-            const regenBtn = document.getElementById(
-                `regenerate-rewrite-${articleId}`
-            );
-            const status = document.getElementById(
-                `rewrite-status-${articleId}`
-            );
-            const applyButton = document.getElementById(
-                `apply-rewrite-${articleId}`
-            );
+            const panel = document.getElementById(`rewrite-panel-${articleId}`);
+            const button = document.getElementById(`rewrite-button-${articleId}`);
+            const regenBtn = document.getElementById(`regenerate-rewrite-${articleId}`);
+            const status = document.getElementById(`rewrite-status-${articleId}`);
+            const summaryBox = document.getElementById(`rewrite-key-summary-${articleId}`);
+            const applyButton = document.getElementById(`apply-rewrite-${articleId}`);
 
             panel.style.display = "block";
 
-            // Reuse results instead of paying for another API request unless forced.
             if (!forceFresh && rewriteResults[articleId]) {
-                displayRewriteResults(
-                    articleId,
-                    rewriteResults[articleId]
-                );
+                displayRewriteResults(articleId, rewriteResults[articleId]);
                 return;
             }
 
-            // Prevent duplicate simultaneous requests.
             if (rewritingArticles.has(articleId)) {
                 return;
             }
@@ -1660,20 +1768,15 @@
             if (regenBtn) regenBtn.disabled = true;
             applyButton.disabled = true;
             button.textContent = "⏳ Rewriting...";
-            status.textContent =
-                "Rewriting the article and generating four headlines...";
+            status.textContent = "Rewriting the article and generating four headlines...";
+            if (summaryBox) summaryBox.style.display = "none";
 
             try {
-                const response = await fetch(
-                    `/admin/rewrite/${articleId}`,
-                    {
-                        method: "POST",
-                        headers: {
-                            "Accept": "application/json"
-                        },
-                        credentials: "same-origin"
-                    }
-                );
+                const response = await fetch(`/admin/rewrite/${articleId}`, {
+                    method: "POST",
+                    headers: { "Accept": "application/json" },
+                    credentials: "same-origin"
+                });
 
                 const responseText = await response.text();
                 let data;
@@ -1681,59 +1784,44 @@
                 try {
                     data = JSON.parse(responseText);
                 } catch (error) {
-                    const contentType =
-                        response.headers.get("content-type") || "unknown";
-
-                    console.error("Rewrite returned non-JSON:", {
-                        status: response.status,
-                        contentType,
-                        body: responseText.slice(0, 500)
-                    });
-
-                    throw new Error(
-                        `Server returned non-JSON (HTTP ${response.status}). Check logs.`
-                    );
+                    throw new Error(`Server returned non-JSON (HTTP ${response.status}). Check logs.`);
                 }
 
                 if (!response.ok) {
-                    throw new Error(
-                        data.detail || "The rewrite request failed."
-                    );
+                    const detail = data.detail;
+                    if (detail && typeof detail === "object") {
+                        renderKeySummary(articleId, {
+                            success: false,
+                            message: detail.message || "The rewrite request failed.",
+                            attempts: Array.isArray(detail.attempts) ? detail.attempts : []
+                        });
+                        throw new Error(detail.message || "The rewrite request failed.");
+                    }
+                    throw new Error(detail || "The rewrite request failed.");
                 }
 
                 if (
                     !Array.isArray(data.titles) ||
                     data.titles.length !== 4 ||
-                    !data.titles.every(
-                        title =>
-                            typeof title === "string" &&
-                            title.trim()
-                    ) ||
+                    !data.titles.every(t => typeof t === "string" && t.trim()) ||
                     typeof data.content !== "string" ||
                     !data.content.trim()
                 ) {
-                    throw new Error(
-                        "The server returned an invalid rewrite result."
-                    );
+                    throw new Error("The server returned an invalid rewrite result.");
                 }
 
                 rewriteResults[articleId] = {
                     titles: data.titles,
                     content: data.content,
-                    key_used: data.key_used || "Unknown"
+                    key_used: data.key_used || "Unknown",
+                    attempts: Array.isArray(data.attempts) ? data.attempts : []
                 };
 
-                displayRewriteResults(
-                    articleId,
-                    rewriteResults[articleId]
-                );
+                displayRewriteResults(articleId, rewriteResults[articleId]);
 
             } catch (error) {
-                status.textContent =
-                    "Rewrite failed: " + error.message;
-
+                status.textContent = "Rewrite failed: " + error.message;
                 console.error("AI rewrite error:", error);
-
             } finally {
                 rewritingArticles.delete(articleId);
                 button.disabled = false;
@@ -1748,18 +1836,10 @@
         }
 
         function displayRewriteResults(articleId, result) {
-            const status = document.getElementById(
-                `rewrite-status-${articleId}`
-            );
-            const titlesContainer = document.getElementById(
-                `rewrite-titles-${articleId}`
-            );
-            const preview = document.getElementById(
-                `rewrite-preview-${articleId}`
-            );
-            const applyButton = document.getElementById(
-                `apply-rewrite-${articleId}`
-            );
+            const status = document.getElementById(`rewrite-status-${articleId}`);
+            const titlesContainer = document.getElementById(`rewrite-titles-${articleId}`);
+            const preview = document.getElementById(`rewrite-preview-${articleId}`);
+            const applyButton = document.getElementById(`apply-rewrite-${articleId}`);
 
             titlesContainer.replaceChildren();
 
@@ -1780,22 +1860,21 @@
                 const titleText = document.createElement("span");
                 titleText.textContent = title;
 
-                radio.addEventListener("change", function () {
-                    // The article content stays the same when
-                    // the user changes only the headline.
-                });
-
                 label.append(radio, titleText);
                 titlesContainer.appendChild(label);
             });
 
             preview.value = result.content;
-            status.textContent =
-                `Key used: ${result.key_used} — Choose one of the four headlines and review the rewritten content.`;
+            status.textContent = "Choose one of the four headlines and review the rewritten content.";
+
+            renderKeySummary(articleId, {
+                success: true,
+                keyUsed: result.key_used,
+                attempts: result.attempts || []
+            });
 
             applyButton.disabled = false;
         }
-
 
         function applyRewrite(articleId) {
             const selectedTitle = document.querySelector(
@@ -1808,37 +1887,20 @@
             }
 
             const result = rewriteResults[articleId];
-
             if (!result) {
                 alert("No rewrite result is available.");
                 return;
             }
 
-            const title = result.titles[
-                Number(selectedTitle.value)
-            ];
+            const title = result.titles[Number(selectedTitle.value)];
+            const preview = document.getElementById(`rewrite-preview-${articleId}`);
+            const titleEditor = document.getElementById(`title-editor-${articleId}`);
+            const contentEditor = document.getElementById(`content-editor-${articleId}`);
 
-            const preview = document.getElementById(
-                `rewrite-preview-${articleId}`
-            );
-
-            const titleEditor = document.getElementById(
-                `title-editor-${articleId}`
-            );
-
-            const contentEditor = document.getElementById(
-                `content-editor-${articleId}`
-            );
-
-            // Apply the chosen title and preview content to the
-            // existing edit fields. Do not save automatically.
             titleEditor.value = title;
             contentEditor.value = preview.value;
 
-            const editForm = document.getElementById(
-                `edit-form-${articleId}`
-            );
-
+            const editForm = document.getElementById(`edit-form-${articleId}`);
             if (editForm.style.display === "none") {
                 toggleEdit(articleId);
             }
@@ -1846,11 +1908,8 @@
             closeRewritePanel(articleId);
         }
 
-
         function closeRewritePanel(articleId) {
-            document.getElementById(
-                `rewrite-panel-${articleId}`
-            ).style.display = "none";
+            document.getElementById(`rewrite-panel-${articleId}`).style.display = "none";
         }
     </script>
 
