@@ -1719,7 +1719,8 @@
 
                 rewriteResults[articleId] = {
                     titles: data.titles,
-                    content: data.content
+                    content: data.content,
+                    key_used: data.key_used || "Unknown"
                 };
 
                 displayRewriteResults(
@@ -1790,7 +1791,7 @@
 
             preview.value = result.content;
             status.textContent =
-                "Choose one of the four headlines and review the rewritten content.";
+                `Key used: ${result.key_used} — Choose one of the four headlines and review the rewritten content.`;
 
             applyButton.disabled = false;
         }
