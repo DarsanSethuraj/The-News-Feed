@@ -24,20 +24,19 @@ if not logger.handlers:
 logger.setLevel(logging.INFO)
 
 # Model configuration
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite")
+GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-2.5-flash-lite")
 
-# Configure available API keys
-GEMINI_KEYS = [
-    ("KEY_1", os.getenv("GEMINI_API_KEY_1")),
-    ("KEY_2", os.getenv("GEMINI_API_KEY_2")),
-    ("KEY_3", os.getenv("GEMINI_API_KEY_3")),
-    ("KEY_4", os.getenv("GEMINI_API_KEY_4")),
-    ("KEY_5", os.getenv("GEMINI_API_KEY_5")),
-    ("KEY_6", os.getenv("GEMINI_API_KEY_6")),
-    ("KEY_7", os.getenv("GEMINI_API_KEY_7")),
-    ("KEY_8", os.getenv("GEMINI_API_KEY_8")),
-]
-GEMINI_KEYS = [(name, key) for name, key in GEMINI_KEYS if key]
+def _load_gemini_keys():
+    keys = []
+    for env_name, value in os.environ.items():
+        if env_name.startswith("GEMINI_API_KEY_") and value and value.strip():
+            suffix = env_name.removeprefix("GEMINI_API_KEY_")
+            keys.append((f"KEY_{suffix}", value.strip(), suffix))
+    keys.sort(key=lambda item: (0, int(item[2])) if item[2].isdigit() else (1, item[2]))
+    return [(name, val) for name, val, _ in keys]
+
+GEMINI_KEYS = _load_gemini_keys()
 
 # Thread safety lock for in-flight requests
 _in_flight_lock = threading.Lock()
@@ -155,6 +154,7 @@ def _make_generation_config(
     max_output_tokens: int,
     temperature: float,
     thinking_level: str,
+    model_name: str = GEMINI_MODEL,
 ) -> types.GenerateContentConfig:
     """Builds a model-compatible GenerateContentConfig for Gemini 2.5 vs Gemini 3+/4+."""
     kwargs = {
@@ -163,7 +163,7 @@ def _make_generation_config(
         "response_mime_type": "application/json",
         "response_schema": response_schema,
     }
-    is_gemini_3_plus = any(tag in GEMINI_MODEL.lower() for tag in ("gemini-3", "gemini-4"))
+    is_gemini_3_plus = any(tag in model_name.lower() for tag in ("gemini-3", "gemini-4"))
     supports_thinking_level = "thinking_level" in getattr(types.ThinkingConfig, "model_fields", {})
 
     if is_gemini_3_plus and supports_thinking_level:
@@ -173,12 +173,17 @@ def _make_generation_config(
 
     return types.GenerateContentConfig(**kwargs)
 
-
 # ==========================================
 # 3. Multi-Stage Pipeline: Write -> Audit -> Patch
 # ==========================================
 
-def execute_audit_and_correction_pipeline(client, source_title: str, source_text: str, article_id: int) -> dict:
+def execute_audit_and_correction_pipeline(
+    client,
+    source_title: str,
+    source_text: str,
+    article_id: int,
+    model_name: str = GEMINI_MODEL,
+) -> dict:
     """Executes Stage 1 (Deep Write) -> Stage 2 (Strict Audit) -> Stage 3 (Factual Patch if needed)."""
 
     # -------------------------------------------------------------
@@ -387,67 +392,63 @@ def _mask_key(key_name: str, api_key: str) -> str:
 
 
 def call_gemini_with_failover(source_title: str, source_text: str, article_id: int) -> dict:
-    """Executes the pipeline with multi-key failover and timeout."""
+    """Executes the pipeline across all keys, falling back to GEMINI_FALLBACK_MODEL if needed."""
     if not GEMINI_KEYS:
         raise HTTPException(status_code=500, detail="No Gemini API keys configured.")
+
+    models_to_try = [GEMINI_MODEL]
+    if GEMINI_FALLBACK_MODEL and GEMINI_FALLBACK_MODEL != GEMINI_MODEL:
+        models_to_try.append(GEMINI_FALLBACK_MODEL)
 
     last_error = None
     attempts = []
 
-    for key_name, api_key in GEMINI_KEYS:
-        masked = _mask_key(key_name, api_key)
-        logger.info(f"Article {article_id}: Trying {masked} ({GEMINI_MODEL})")
+    for model_name in models_to_try:
+        saw_503_for_model = False
 
-        try:
-            client = genai.Client(
-                api_key=api_key,
-                http_options=types.HttpOptions(timeout=60_000)
-            )
+        for key_name, api_key in GEMINI_KEYS:
+            masked = _mask_key(key_name, api_key)
+            logger.info(f"Article {article_id}: Trying {masked} ({model_name})")
 
-            result = execute_audit_and_correction_pipeline(client, source_title, source_text, article_id)
-            if attempts:
-                result["key_used"] = f"{masked} ({GEMINI_MODEL}) | failed before: {', '.join(attempts)}"
-            else:
-                result["key_used"] = f"{masked} ({GEMINI_MODEL})"
-            logger.info(f"Successfully finished rewrite for article {article_id} using {masked}")
-            return result
-
-        except HTTPException:
-            raise
-        except Exception as e:
-            safe_err = str(e).replace(api_key, f"...{api_key[-4:]}")
-            last_error = safe_err
-            err_msg = safe_err.lower()
-            short_err = safe_err.splitlines()[0][:120]
-            attempts.append(f"{masked}: {short_err}")
-            logger.warning(f"Gemini {masked} failed on article {article_id}: {safe_err}")
-
-            if "timed out" in err_msg or "timeout" in err_msg:
-                raise HTTPException(
-                    status_code=504,
-                    detail=f"Timed out on {masked} ({GEMINI_MODEL}). Tried: {' | '.join(attempts)}",
+            try:
+                client = genai.Client(
+                    api_key=api_key,
+                    http_options=types.HttpOptions(timeout=60_000),
                 )
 
-            if "503" in err_msg or "unavailable" in err_msg or "high demand" in err_msg:
-                raise HTTPException(
-                    status_code=503,
-                    detail=f"503 High demand on {masked} ({GEMINI_MODEL}). Tried: {' | '.join(attempts)}",
+                result = execute_audit_and_correction_pipeline(
+                    client, source_title, source_text, article_id, model_name=model_name
                 )
+                if attempts:
+                    result["key_used"] = f"{masked} ({model_name}) | failed before: {', '.join(attempts)}"
+                else:
+                    result["key_used"] = f"{masked} ({model_name})"
+                logger.info(f"Finished rewrite for article {article_id} using {masked} ({model_name})")
+                return result
 
-            if "429" in err_msg or "resource_exhausted" in err_msg or "quota" in err_msg:
+            except HTTPException:
+                raise
+            except Exception as e:
+                safe_err = str(e).replace(api_key, f"...{api_key[-4:]}")
+                last_error = safe_err
+                err_msg = safe_err.lower()
+                short_err = safe_err.splitlines()[0][:100]
+                attempts.append(f"{masked} [{model_name}]: {short_err}")
+                logger.warning(f"Gemini {masked} ({model_name}) failed on article {article_id}: {safe_err}")
+
+                if "503" in err_msg or "unavailable" in err_msg or "high demand" in err_msg:
+                    saw_503_for_model = True
+                    # One key hit 503 for this model — try remaining keys or move to fallback model
+                    continue
+
                 continue
 
-            if "404" in err_msg or "not_found" in err_msg:
-                raise HTTPException(
-                    status_code=502,
-                    detail=f"Model '{GEMINI_MODEL}' not found on {masked}. Tried: {' | '.join(attempts)}",
-                )
-
-            continue
+        if saw_503_for_model:
+            logger.warning(f"Article {article_id}: {model_name} had 503 unavailability; trying fallback model if configured.")
 
     raise HTTPException(
         status_code=502,
-        detail=f"All Gemini keys failed ({GEMINI_MODEL}). Attempts: {' | '.join(attempts)} | Last error: {last_error}",
+        detail=f"All Gemini keys/models failed. Attempts: {' | '.join(attempts)} | Last error: {last_error}",
     )
 
 
