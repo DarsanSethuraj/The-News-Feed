@@ -16,7 +16,9 @@ def trigger_client_wp_crons():
         )
 
         for client in clients:
-            site_url = client.allowed_domain.rstrip("/")
+            site_url = client.allowed_domain.strip().rstrip("/")
+            if not site_url.startswith(("http://", "https://")):
+                site_url = f"https://{site_url}"
 
             try:
                 response = requests.get(
