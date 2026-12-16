@@ -1744,6 +1744,56 @@
             }
         }
 
+        async function pollRewriteStatus(articleId, statusEl) {
+            const startedAt = Date.now();
+            const maxWaitMs = 10 * 60 * 1000; // 10 minutes safety cap
+
+            while (Date.now() - startedAt < maxWaitMs) {
+                await new Promise(resolve => setTimeout(resolve, 2000));
+
+                const pollRes = await fetch(`/admin/rewrite/status/${articleId}`, {
+                    method: "GET",
+                    headers: { "Accept": "application/json" },
+                    credentials: "same-origin"
+                });
+
+                const pollText = await pollRes.text();
+                let pollData;
+                try {
+                    pollData = JSON.parse(pollText);
+                } catch (err) {
+                    throw new Error(`Status check returned non-JSON (HTTP ${pollRes.status}).`);
+                }
+
+                if (!pollRes.ok) {
+                    throw new Error(pollData.detail || "Failed to check rewrite status.");
+                }
+
+                if (pollData.status === "processing") {
+                    const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
+                    statusEl.textContent = `Rewriting in background... (${elapsedSec}s)`;
+                    continue;
+                }
+
+                if (pollData.status === "failed") {
+                    renderKeySummary(articleId, {
+                        success: false,
+                        message: pollData.message || "The rewrite request failed.",
+                        attempts: Array.isArray(pollData.attempts) ? pollData.attempts : []
+                    });
+                    throw new Error(pollData.message || "The rewrite request failed.");
+                }
+
+                if (pollData.status === "completed") {
+                    return pollData;
+                }
+
+                throw new Error("Unexpected rewrite status returned by server.");
+            }
+
+            throw new Error("Rewrite timed out after 10 minutes.");
+        }
+
         async function rewriteArticle(articleId, forceFresh = false) {
             const panel = document.getElementById(`rewrite-panel-${articleId}`);
             const button = document.getElementById(`rewrite-button-${articleId}`);
@@ -1768,7 +1818,7 @@
             if (regenBtn) regenBtn.disabled = true;
             applyButton.disabled = true;
             button.textContent = "⏳ Rewriting...";
-            status.textContent = "Rewriting the article and generating four headlines...";
+            status.textContent = "Starting background rewrite...";
             if (summaryBox) summaryBox.style.display = "none";
 
             try {
@@ -1800,6 +1850,10 @@
                     throw new Error(detail || "The rewrite request failed.");
                 }
 
+                if (data.status === "processing") {
+                    data = await pollRewriteStatus(articleId, status);
+                }
+
                 if (
                     !Array.isArray(data.titles) ||
                     data.titles.length !== 4 ||
@@ -1829,7 +1883,7 @@
                 button.textContent = "✨ Rewrite with AI";
             }
         }
-
+        
         function regenerateRewrite(articleId) {
             delete rewriteResults[articleId];
             rewriteArticle(articleId, true);

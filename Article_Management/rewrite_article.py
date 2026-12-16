@@ -2,6 +2,7 @@ import os
 import re
 import html
 import json
+import time
 import logging
 import threading
 import unicodedata
@@ -33,7 +34,8 @@ GEMINI_FALLBACK_MODELS = [
     ).split(",")
     if m.strip()
 ]
-PER_CALL_TIMEOUT_MS = int(os.getenv("GEMINI_TIMEOUT_MS", "25000"))
+PER_CALL_TIMEOUT_MS = int(os.getenv("GEMINI_TIMEOUT_MS", "60000"))
+MAX_TRANSIENT_ERRORS_PER_MODEL = int(os.getenv("GEMINI_MAX_TRANSIENT_PER_MODEL", "2"))
 
 def _load_gemini_keys():
     keys = []
@@ -49,6 +51,7 @@ GEMINI_KEYS = _load_gemini_keys()
 # Thread safety lock for in-flight requests
 _in_flight_lock = threading.Lock()
 _in_flight_articles = set()
+_rewrite_jobs = {}
 
 ALLOWED_TAGS = {"p", "br", "b", "i", "strong", "em", "ul", "ol", "li", "blockquote"}
 
@@ -429,6 +432,8 @@ def _summarize_gemini_error(safe_err: str) -> tuple[str, str]:
     """Maps verbose Gemini/SDK exceptions to a short code and human-readable reason."""
     lower = safe_err.lower()
 
+    if "504" in lower or "deadline_exceeded" in lower or "deadline expired" in lower:
+        return "504", "Deadline exceeded"
     if "503" in lower or "unavailable" in lower or "high demand" in lower:
         return "503", "High demand"
     if "429" in lower or "resource_exhausted" in lower or "quota" in lower:
@@ -483,6 +488,7 @@ def _run_stage_with_failover(
             ordered_keys.sort(key=lambda item: 0 if item[0] == preferred_pair[1] else 1)
 
         saw_503_for_model = False
+        transient_failures = 0
 
         for key_name, api_key in ordered_keys:
             masked = _mask_key(key_name, api_key)
@@ -524,6 +530,17 @@ def _run_stage_with_failover(
 
                 if err_code == "503":
                     saw_503_for_model = True
+
+                # 503/504/TIMEOUT are model/server issues: skip to next model after 2 failures.
+                # Keep rotating all keys on 429 (per-project quota).
+                if err_code in ("503", "504", "TIMEOUT"):
+                    transient_failures += 1
+                    if transient_failures >= MAX_TRANSIENT_ERRORS_PER_MODEL:
+                        logger.warning(
+                            f"Article {article_id}: {model_name} hit {transient_failures} "
+                            f"transient errors on {stage_name}; moving to next model."
+                        )
+                        break
                 continue
 
         if saw_503_for_model:
@@ -558,15 +575,58 @@ def call_gemini_with_failover(source_title: str, source_text: str, article_id: i
 # 5. FastAPI Endpoint
 # ==========================================
 
+def _run_rewrite_job(article_id: int, raw_title: str, raw_content: str):
+    try:
+        cleaned_content = clean_html_noise(raw_content)
+        result = call_gemini_with_failover(
+            source_title=raw_title,
+            source_text=cleaned_content,
+            article_id=article_id,
+        )
+        with _in_flight_lock:
+            _rewrite_jobs[article_id] = {
+                "status": "completed",
+                "article_id": article_id,
+                "key_used": result.get("key_used"),
+                "attempts": result.get("attempts", []),
+                "titles": result["titles"],
+                "content": result["content"],
+                "finished_at": time.time(),
+            }
+    except HTTPException as he:
+        detail = he.detail if isinstance(he.detail, dict) else {"message": str(he.detail), "attempts": []}
+        with _in_flight_lock:
+            _rewrite_jobs[article_id] = {
+                "status": "failed",
+                "article_id": article_id,
+                "message": detail.get("message", "The rewrite request failed."),
+                "attempts": detail.get("attempts", []),
+                "finished_at": time.time(),
+            }
+    except Exception as e:
+        logger.exception(f"Unexpected rewrite failure for article {article_id}")
+        with _in_flight_lock:
+            _rewrite_jobs[article_id] = {
+                "status": "failed",
+                "article_id": article_id,
+                "message": str(e),
+                "attempts": [],
+                "finished_at": time.time(),
+            }
+    finally:
+        with _in_flight_lock:
+            _in_flight_articles.discard(article_id)
+
+
 @router.post("/admin/rewrite/{article_id}")
 def rewrite_article(article_id: int, admin=Depends(verify_admin)):
     with _in_flight_lock:
         if article_id in _in_flight_articles:
-            raise HTTPException(
-                status_code=409,
-                detail="A rewrite for this article is already in progress.",
-            )
-        _in_flight_articles.add(article_id)
+            return {
+                "success": True,
+                "status": "processing",
+                "article_id": article_id,
+            }
 
     db = SessionLocal()
     try:
@@ -584,24 +644,39 @@ def rewrite_article(article_id: int, admin=Depends(verify_admin)):
     finally:
         db.close()
 
-    try:
-        cleaned_content = clean_html_noise(raw_content)
-
-        result = call_gemini_with_failover(
-            source_title=raw_title,
-            source_text=cleaned_content,
-            article_id=article_id
-        )
-
-        return {
-            "success": True,
+    with _in_flight_lock:
+        if article_id in _in_flight_articles:
+            return {
+                "success": True,
+                "status": "processing",
+                "article_id": article_id,
+            }
+        _in_flight_articles.add(article_id)
+        _rewrite_jobs[article_id] = {
+            "status": "processing",
             "article_id": article_id,
-            "key_used": result.get("key_used"),
-            "attempts": result.get("attempts", []),
-            "titles": result["titles"],
-            "content": result["content"],
+            "started_at": time.time(),
         }
 
-    finally:
-        with _in_flight_lock:
-            _in_flight_articles.discard(article_id)
+    threading.Thread(
+        target=_run_rewrite_job,
+        args=(article_id, raw_title, raw_content),
+        daemon=True,
+    ).start()
+
+    return {
+        "success": True,
+        "status": "processing",
+        "article_id": article_id,
+    }
+
+
+@router.get("/admin/rewrite/status/{article_id}")
+def rewrite_status(article_id: int, admin=Depends(verify_admin)):
+    with _in_flight_lock:
+        job = _rewrite_jobs.get(article_id)
+
+    if not job:
+        raise HTTPException(status_code=404, detail="No rewrite job found for this article.")
+
+    return job
