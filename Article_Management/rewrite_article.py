@@ -24,8 +24,10 @@ if not logger.handlers:
 logger.setLevel(logging.INFO)
 
 # Model configuration
+
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite")
-GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-2.5-flash-lite")
+GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-4-hydrogen")
+PER_CALL_TIMEOUT_MS = int(os.getenv("GEMINI_TIMEOUT_MS", "25000"))
 
 def _load_gemini_keys():
     keys = []
@@ -178,11 +180,11 @@ def _make_generation_config(
 # ==========================================
 
 def execute_audit_and_correction_pipeline(
-    client,
     source_title: str,
     source_text: str,
     article_id: int,
-    model_name: str = GEMINI_MODEL,
+    models_to_try: list[str],
+    attempts: list[dict],
 ) -> dict:
     """Executes Stage 1 (Deep Write) -> Stage 2 (Strict Audit) -> Stage 3 (Factual Patch if needed)."""
 
@@ -272,20 +274,27 @@ def execute_audit_and_correction_pipeline(
         f"Source Content (with HTML tags):\n{source_text}"
     )
 
-    logger.info(f"Article {article_id}: Stage 1 - Generating deep rewrite...")
-    resp_draft = client.models.generate_content(
-        model=GEMINI_MODEL,
+    draft, used_model, used_key_name, used_masked = _run_stage_with_failover(
+        stage_name="Stage 1",
+        article_id=article_id,
+        models_to_try=models_to_try,
+        attempts=attempts,
+        preferred_pair=None,
+        system_instruction=writer_prompt,
         contents=user_input_draft,
-        config=_make_generation_config(
-            system_instruction=writer_prompt,
-            response_schema=RewriteResponse,
-            max_output_tokens=12000,
-            temperature=0.4,
-            thinking_level="medium",
-        ),
+        response_schema=RewriteResponse,
+        max_output_tokens=12000,
+        temperature=0.4,
+        thinking_level="medium",
     )
-    draft: RewriteResponse = resp_draft.parsed if resp_draft.parsed else RewriteResponse(**json.loads(resp_draft.text))
-
+    if not draft:
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "message": "All Gemini keys/models failed during Stage 1.",
+                "attempts": attempts,
+            },
+        )
     # -------------------------------------------------------------
     # STAGE 2: STRICT AUDIT & CRITIC (100% Universal Invariants)
     # -------------------------------------------------------------
@@ -321,20 +330,27 @@ def execute_audit_and_correction_pipeline(
         f"--- DRAFT CONTENT ---\n{draft.content}"
     )
 
-    logger.info(f"Article {article_id}: Stage 2 - Running deterministic audit...")
-    resp_audit = client.models.generate_content(
-        model=GEMINI_MODEL,
+    audit, used_model, used_key_name, used_masked = _run_stage_with_failover(
+        stage_name="Stage 2",
+        article_id=article_id,
+        models_to_try=models_to_try,
+        attempts=attempts,
+        preferred_pair=(used_model, used_key_name),
+        system_instruction=audit_prompt,
         contents=user_input_audit,
-        config=_make_generation_config(
-            system_instruction=audit_prompt,
-            response_schema=AuditReport,
-            max_output_tokens=8000,
-            temperature=0.0,
-            thinking_level="high",
-        ),
+        response_schema=AuditReport,
+        max_output_tokens=8000,
+        temperature=0.0,
+        thinking_level="high",
     )
-    audit: AuditReport = resp_audit.parsed if resp_audit.parsed else AuditReport(**json.loads(resp_audit.text))
-
+    if not audit:
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "message": "Stage 1 succeeded, but all Gemini keys/models failed during Stage 2.",
+                "attempts": attempts,
+            },
+        )
     # -------------------------------------------------------------
     # STAGE 3: FACTUAL CORRECTION PATCH (100% Universal Invariants)
     # -------------------------------------------------------------
@@ -362,24 +378,36 @@ def execute_audit_and_correction_pipeline(
             f"Original Source Content (FOR FACT-CHECKING REFERENCE ONLY):\n{source_text}"
         )
 
-        resp_patch = client.models.generate_content(
-            model=GEMINI_MODEL,
+        final_draft, used_model, used_key_name, used_masked = _run_stage_with_failover(
+            stage_name="Stage 3",
+            article_id=article_id,
+            models_to_try=models_to_try,
+            attempts=attempts,
+            preferred_pair=(used_model, used_key_name),
+            system_instruction=patch_prompt,
             contents=user_input_patch,
-            config=_make_generation_config(
-                system_instruction=patch_prompt,
-                response_schema=RewriteResponse,
-                max_output_tokens=12000,
-                temperature=0.25,
-                thinking_level="medium",
-            ),
+            response_schema=RewriteResponse,
+            max_output_tokens=12000,
+            temperature=0.25,
+            thinking_level="medium",
         )
-        final_draft: RewriteResponse = resp_patch.parsed if resp_patch.parsed else RewriteResponse(**json.loads(resp_patch.text))
+        if not final_draft:
+            raise HTTPException(
+                status_code=502,
+                detail={
+                    "message": "Audit flagged faults, but all Gemini keys/models failed during Stage 3.",
+                    "attempts": attempts,
+                },
+            )
         logger.info(f"Article {article_id}: Stage 3 - Successfully applied surgical corrections.")
     else:
         logger.info(f"Article {article_id}: Stage 2 - Draft passed audit with zero defects. Finalizing.")
         final_draft = draft
 
-    return verify_and_clean_output(final_draft)
+    result = verify_and_clean_output(final_draft)
+    result["key_used"] = f"{used_masked} · {used_model}"
+    result["attempts"] = attempts
+    return result
 
 
 # ==========================================
@@ -414,40 +442,69 @@ def _summarize_gemini_error(safe_err: str) -> tuple[str, str]:
     return "ERR", first_line[:60]
 
 
-def call_gemini_with_failover(source_title: str, source_text: str, article_id: int) -> dict:
-    """Executes the pipeline across all keys, falling back to GEMINI_FALLBACK_MODEL if needed."""
-    if not GEMINI_KEYS:
-        raise HTTPException(status_code=500, detail="No Gemini API keys configured.")
+def _build_client(api_key: str) -> genai.Client:
+    http_kwargs = {"timeout": PER_CALL_TIMEOUT_MS}
+    # Disable the SDK's hidden multi-retry backoff so failover stays fast
+    if hasattr(types, "HttpRetryOptions"):
+        http_kwargs["retry_options"] = types.HttpRetryOptions(attempts=1)
+    return genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(**http_kwargs),
+    )
 
-    models_to_try = [GEMINI_MODEL]
-    if GEMINI_FALLBACK_MODEL and GEMINI_FALLBACK_MODEL != GEMINI_MODEL:
-        models_to_try.append(GEMINI_FALLBACK_MODEL)
 
-    attempts = []
+def _run_stage_with_failover(
+    stage_name: str,
+    article_id: int,
+    models_to_try: list[str],
+    attempts: list[dict],
+    preferred_pair: tuple[str, str] | None,
+    system_instruction: str,
+    contents: str,
+    response_schema,
+    max_output_tokens: int,
+    temperature: float,
+    thinking_level: str,
+):
+    """Runs a single pipeline stage across (model, key) pairs, preserving prior stages."""
+    ordered_models = list(models_to_try)
+    if preferred_pair and preferred_pair[0] in ordered_models:
+        ordered_models.sort(key=lambda m: 0 if m == preferred_pair[0] else 1)
 
-    for model_name in models_to_try:
+    for model_name in ordered_models:
+        ordered_keys = list(GEMINI_KEYS)
+        if preferred_pair and preferred_pair[0] == model_name:
+            ordered_keys.sort(key=lambda item: 0 if item[0] == preferred_pair[1] else 1)
+
         saw_503_for_model = False
 
-        for key_name, api_key in GEMINI_KEYS:
+        for key_name, api_key in ordered_keys:
             masked = _mask_key(key_name, api_key)
-            logger.info(f"Article {article_id}: Trying {masked} ({model_name})")
+            logger.info(f"Article {article_id}: {stage_name} - Trying {masked} ({model_name})")
 
             try:
-                client = genai.Client(
-                    api_key=api_key,
-                    http_options=types.HttpOptions(timeout=60_000),
+                client = _build_client(api_key)
+                resp = client.models.generate_content(
+                    model=model_name,
+                    contents=contents,
+                    config=_make_generation_config(
+                        system_instruction=system_instruction,
+                        response_schema=response_schema,
+                        max_output_tokens=max_output_tokens,
+                        temperature=temperature,
+                        thinking_level=thinking_level,
+                        model_name=model_name,
+                    ),
                 )
+                if resp.parsed:
+                    parsed = resp.parsed
+                elif resp.text:
+                    parsed = response_schema(**json.loads(resp.text))
+                else:
+                    raise ValueError("Empty response from Gemini.")
 
-                result = execute_audit_and_correction_pipeline(
-                    client, source_title, source_text, article_id, model_name=model_name
-                )
-                result["key_used"] = f"{masked} · {model_name}"
-                result["attempts"] = attempts
-                logger.info(f"Finished rewrite for article {article_id} using {masked} ({model_name})")
-                return result
+                return parsed, model_name, key_name, masked
 
-            except HTTPException:
-                raise
             except Exception as e:
                 safe_err = str(e).replace(api_key, f"...{api_key[-4:]}")
                 err_code, err_reason = _summarize_gemini_error(safe_err)
@@ -457,22 +514,37 @@ def call_gemini_with_failover(source_title: str, source_text: str, article_id: i
                     "code": err_code,
                     "reason": err_reason,
                 })
-                logger.warning(f"Gemini {masked} ({model_name}) failed on article {article_id}: {safe_err}")
+                logger.warning(f"Gemini {masked} ({model_name}) failed on article {article_id} ({stage_name}): {safe_err}")
 
                 if err_code == "503":
                     saw_503_for_model = True
                 continue
 
         if saw_503_for_model:
-            logger.warning(f"Article {article_id}: {model_name} hit 503 unavailability; trying fallback model if configured.")
+            logger.warning(f"Article {article_id}: {model_name} hit 503 unavailability on {stage_name}; trying fallback model if configured.")
 
-    raise HTTPException(
-        status_code=502,
-        detail={
-            "message": "All Gemini keys/models failed.",
-            "attempts": attempts,
-        },
+    return None, None, None, None
+
+
+def call_gemini_with_failover(source_title: str, source_text: str, article_id: int) -> dict:
+    """Executes Stage 1 -> Stage 2 -> Stage 3 with per-stage failover."""
+    if not GEMINI_KEYS:
+        raise HTTPException(status_code=500, detail="No Gemini API keys configured.")
+
+    models_to_try = [GEMINI_MODEL]
+    if GEMINI_FALLBACK_MODEL and GEMINI_FALLBACK_MODEL != GEMINI_MODEL:
+        models_to_try.append(GEMINI_FALLBACK_MODEL)
+
+    attempts = []
+    result = execute_audit_and_correction_pipeline(
+        source_title=source_title,
+        source_text=source_text,
+        article_id=article_id,
+        models_to_try=models_to_try,
+        attempts=attempts,
     )
+    logger.info(f"Finished rewrite for article {article_id} using {result['key_used']}")
+    return result
 
 
 # ==========================================
