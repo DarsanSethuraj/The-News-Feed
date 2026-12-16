@@ -24,9 +24,15 @@ if not logger.handlers:
 logger.setLevel(logging.INFO)
 
 # Model configuration
-
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite")
-GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-4-hydrogen")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+GEMINI_FALLBACK_MODELS = [
+    m.strip()
+    for m in os.getenv(
+        "GEMINI_FALLBACK_MODELS",
+        os.getenv("GEMINI_FALLBACK_MODEL", "gemini-4-hydrogen,gemini-3.8-flash,gemini-3.6-flash"),
+    ).split(",")
+    if m.strip()
+]
 PER_CALL_TIMEOUT_MS = int(os.getenv("GEMINI_TIMEOUT_MS", "25000"))
 
 def _load_gemini_keys():
@@ -532,8 +538,9 @@ def call_gemini_with_failover(source_title: str, source_text: str, article_id: i
         raise HTTPException(status_code=500, detail="No Gemini API keys configured.")
 
     models_to_try = [GEMINI_MODEL]
-    if GEMINI_FALLBACK_MODEL and GEMINI_FALLBACK_MODEL != GEMINI_MODEL:
-        models_to_try.append(GEMINI_FALLBACK_MODEL)
+    for fallback_model in GEMINI_FALLBACK_MODELS:
+        if fallback_model not in models_to_try:
+            models_to_try.append(fallback_model)
 
     attempts = []
     result = execute_audit_and_correction_pipeline(
