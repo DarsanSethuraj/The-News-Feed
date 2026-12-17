@@ -478,17 +478,17 @@ def _run_stage_with_failover(
     thinking_level: str,
 ):
     """Runs a single pipeline stage across (model, key) pairs, preserving prior stages."""
-    ordered_keys = list(GEMINI_KEYS)
-    if preferred_pair and preferred_pair[0] == model_name:
-        ordered_keys.sort(key=lambda item: 0 if item[0] == preferred_pair[1] else 1)
-    elif ordered_keys:
-        offset = article_id % len(ordered_keys)
-        ordered_keys = ordered_keys[offset:] + ordered_keys[:offset]
+    ordered_models = list(models_to_try)
+    if preferred_pair and preferred_pair[0] in ordered_models:
+        ordered_models.sort(key=lambda m: 0 if m == preferred_pair[0] else 1)
 
     for model_name in ordered_models:
         ordered_keys = list(GEMINI_KEYS)
         if preferred_pair and preferred_pair[0] == model_name:
             ordered_keys.sort(key=lambda item: 0 if item[0] == preferred_pair[1] else 1)
+        elif ordered_keys:
+            offset = article_id % len(ordered_keys)
+            ordered_keys = ordered_keys[offset:] + ordered_keys[:offset]
 
         saw_503_for_model = False
         transient_failures = 0
@@ -534,7 +534,7 @@ def _run_stage_with_failover(
                 if err_code == "503":
                     saw_503_for_model = True
 
-                # 503/504/TIMEOUT are model/server issues: skip to next model after 2 failures.
+                # 503/504/TIMEOUT are model/server issues: move to next model after cap.
                 # Keep rotating all keys on 429 (per-project quota).
                 if err_code in ("503", "504", "TIMEOUT"):
                     transient_failures += 1
