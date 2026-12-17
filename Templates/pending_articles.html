@@ -1747,27 +1747,51 @@
         async function pollRewriteStatus(articleId, statusEl) {
             const startedAt = Date.now();
             const maxWaitMs = 10 * 60 * 1000; // 10 minutes safety cap
+            let consecutiveNetworkErrors = 0;
 
             while (Date.now() - startedAt < maxWaitMs) {
-                await new Promise(resolve => setTimeout(resolve, 2000));
+                await new Promise(resolve => setTimeout(resolve, 3000));
 
-                const pollRes = await fetch(`/admin/rewrite/status/${articleId}`, {
-                    method: "GET",
-                    headers: { "Accept": "application/json" },
-                    credentials: "same-origin"
-                });
+                let pollRes;
+                let pollText;
+                try {
+                    pollRes = await fetch(`/admin/rewrite/status/${articleId}`, {
+                        method: "GET",
+                        headers: { "Accept": "application/json" },
+                        credentials: "same-origin",
+                        cache: "no-store"
+                    });
+                    pollText = await pollRes.text();
+                } catch (networkErr) {
+                    consecutiveNetworkErrors++;
+                    if (consecutiveNetworkErrors >= 5) {
+                        throw networkErr;
+                    }
+                    const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
+                    statusEl.textContent = `Reconnecting to rewrite status... (${elapsedSec}s)`;
+                    continue;
+                }
 
-                const pollText = await pollRes.text();
                 let pollData;
                 try {
                     pollData = JSON.parse(pollText);
                 } catch (err) {
-                    throw new Error(`Status check returned non-JSON (HTTP ${pollRes.status}).`);
+                    consecutiveNetworkErrors++;
+                    if (consecutiveNetworkErrors >= 5 || (pollRes.status >= 400 && pollRes.status < 500)) {
+                        throw new Error(`Status check returned non-JSON (HTTP ${pollRes.status}).`);
+                    }
+                    continue;
                 }
 
                 if (!pollRes.ok) {
+                    if (pollRes.status >= 500 && consecutiveNetworkErrors < 5) {
+                        consecutiveNetworkErrors++;
+                        continue;
+                    }
                     throw new Error(pollData.detail || "Failed to check rewrite status.");
                 }
+
+                consecutiveNetworkErrors = 0;
 
                 if (pollData.status === "processing") {
                     const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
@@ -1883,7 +1907,7 @@
                 button.textContent = "✨ Rewrite with AI";
             }
         }
-        
+
         function regenerateRewrite(articleId) {
             delete rewriteResults[articleId];
             rewriteArticle(articleId, true);
